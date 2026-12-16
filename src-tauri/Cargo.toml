@@ -1,6 +1,6 @@
 [package]
 name = "pinlist"
-version = "0.4.0"
+version = "0.5.0"
 description = "Lightweight desktop task & reminder widget with modular themes, AI MCP integration, Obsidian sync, and Calendar support."
 authors = ["Pinlist Contributors"]
 license = "MIT"

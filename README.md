@@ -43,21 +43,15 @@ In the AI era, turning a spark into a prototype takes minutes. With coding agent
 
 ---
 
-## Liquid Glass (10% – 98% Opacity) & 9 Built-In Themes
-
-<p align="center">
-  <img src="docs/assets/pinlist-liquid-glass.png" alt="Liquid Glass 35% Crystal vs 92% Dense Frosted Opaque" width="100%" />
-</p>
-
-- **Full Opacity Control (10% – 98%)**: Dial Liquid Glass smoothly from crystal-clear optical translucency all the way to dense, high-contrast frosted glass — with a live translucency test dock right inside the app.
-- **OS-Independent Translucency**: Uses Windows 11 DWM Acrylic/Mica when available and automatically falls back to direct per-pixel alpha compositing when Windows transparency effects are disabled.
-- **Wallpaper-Adaptive Default Theme**: On first launch, Pinlist automatically samples your current Windows desktop wallpaper to build a harmonious palette (dark or light base) and dynamically updates its window & tray icon to match.
+## 9 Built-In Themes & Liquid Glass (10% – 98% Opacity)
 
 <p align="center">
   <img src="docs/assets/pinlist-themes.png" alt="Pinlist 9 Built-In Architectural Themes" width="100%" />
 </p>
 
-Included themes: **Wallpaper Adaptive (Default)**, **Ember**, **Liquid Glass**, **Paper Note**, **Swiss Mono**, **Ceramic Frost**, **Slate Dark**, **Light**, and **Midnight** — plus accent overrides, 3 density levels, 3 surface styles, and 3 corner radii.
+- **Wallpaper-Adaptive Default Theme**: On first launch, Pinlist automatically samples your current Windows desktop wallpaper to build a harmonious palette (dark or light base) and dynamically updates its window & tray icon to match.
+- **Full Liquid Glass Opacity Control (10% – 98%)**: Dial Liquid Glass smoothly from crystal-clear optical translucency all the way to dense, high-contrast frosted glass — with Windows 11 DWM Acrylic/Mica support and automatic direct-alpha fallback when OS transparency effects are disabled.
+- **Included Themes**: **Wallpaper Adaptive (Default)**, **Ember**, **Liquid Glass**, **Paper Note**, **Swiss Mono**, **Ceramic Frost**, **Slate Dark**, **Light**, and **Midnight** — plus accent overrides, 3 density levels, 3 surface styles, and 3 corner radii.
 
 ---
 
@@ -136,6 +130,7 @@ args = ["-B", "/path/to/pinlist/mcp/pinlist_mcp.py"]
 
 ## Additional Capabilities
 
+- **In-App GitHub Releases Updater**: Check all published GitHub releases directly inside **Settings -> Updates** (or click the version badge in the footer), review release notes, and download & apply the Windows installer with automatic relaunch — with automatic GitHub CLI fallback and optional token support for private repositories.
 - **Google Calendar & ICS Feed Sync**: Pull upcoming 14-day events from an existing Google OAuth token JSON or any `.ics` URL / local file.
 - **Smart Zero-Polling Reminders**: Schedules a single next-due timer instead of polling, with optional gentle audio chime and quick snooze (+15m / +1h).
 - **Bilingual Interface**: Instant switch between **English** and **Türkçe** right from the footer.
@@ -147,8 +142,8 @@ args = ["-B", "/path/to/pinlist/mcp/pinlist_mcp.py"]
 
 Download the latest Windows build from **[Releases](../../releases/latest)**:
 
-- **Installer**: `Pinlist_0.4.0_x64-setup.exe` (NSIS setup wizard)
-- **Portable**: `Pinlist-v0.4.0-windows-x64-portable.zip` (contains `Pinlist.exe` + `mcp/pinlist_mcp.py` — extract and run, no installation required)
+- **Installer**: `Pinlist_0.5.0_x64-setup.exe` (NSIS setup wizard)
+- **Portable**: `Pinlist-v0.5.0-windows-x64-portable.zip` (contains `Pinlist.exe` + `mcp/pinlist_mcp.py` — extract and run, no installation required)
 
 ---
 

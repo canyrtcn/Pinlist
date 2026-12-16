@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  checkGithubReleases,
   createDefaultState,
   extractWallpaperPalette,
+  getAppVersion,
   getAutostartEnabled,
   hideWindow,
+  installGithubRelease,
+  isTauriRuntime,
   loadAppState,
   minimizeWindow,
+  openExternalUrl,
   quitApp,
   readPreviewOverrides,
   saveAppState,
@@ -20,6 +25,7 @@ import {
   subscribeWindowBlur,
   syncCalendar,
   syncObsidian,
+  type SettingsTab,
 } from './api/tauri';
 import { BellIcon, DropletIcon, PlusIcon, SlidersIcon, StarIcon, StickyIcon } from './components/Icons';
 import { ListTabs } from './components/ListTabs';
@@ -34,11 +40,13 @@ import type {
   AppSettings,
   AppStateData,
   FilterTab,
+  GitHubReleaseInfo,
   GlassBackdrop,
   IntegrationSettings,
   ListColor,
   Priority,
   Recurrence,
+  ReleaseCheckResult,
   SubtaskStatus,
   TaskItem as TaskItemModel,
   ThemeMode,
@@ -129,6 +137,14 @@ export function App() {
   const [filterTab, setFilterTab] = useState<FilterTab>(overrides.tab ?? 'active');
   const [subFilter, setSubFilter] = useState<SubFilter>('all');
   const [settingsOpen, setSettingsOpen] = useState(Boolean(overrides.openSettings));
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(overrides.settingsTab ?? 'general');
+  const [appVersion, setAppVersion] = useState<string>('0.5.0');
+  const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
+  const [releaseBusy, setReleaseBusy] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [installingTag, setInstallingTag] = useState<string | null>(null);
+  const [installStatus, setInstallStatus] = useState<string | null>(null);
+  const [githubToken, setGithubToken] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [showComposerMeta, setShowComposerMeta] = useState(false);
@@ -167,7 +183,7 @@ export function App() {
           windowMode: overrides.windowMode ?? loaded.settings.windowMode,
           widgetChromeMode: overrides.stickyHidden
             ? 'manual'
-            : loaded.settings.widgetChromeMode,
+            : overrides.chromeMode ?? loaded.settings.widgetChromeMode,
           glassEnabled:
             overrides.theme === 'liquid-glass' || overrides.glassTest
               ? true
@@ -199,6 +215,13 @@ export function App() {
       try {
         const auto = await getAutostartEnabled();
         if (!cancelled) setAutostartState(auto);
+      } catch {
+        // Ignore in preview mode
+      }
+
+      try {
+        const ver = await getAppVersion();
+        if (!cancelled && ver) setAppVersion(ver);
       } catch {
         // Ignore in preview mode
       }
@@ -844,6 +867,61 @@ export function App() {
     }
   };
 
+  const handleCheckReleases = useCallback(async () => {
+    setReleaseBusy(true);
+    setReleaseError(null);
+    try {
+      const res = await checkGithubReleases(githubToken);
+      setReleaseInfo(res);
+    } catch (err) {
+      setReleaseError(String(err));
+    } finally {
+      setReleaseBusy(false);
+    }
+  }, [githubToken]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      if (overrides.settingsTab === 'updates') {
+        void handleCheckReleases();
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void checkGithubReleases()
+        .then((res) => setReleaseInfo(res))
+        .catch(() => {});
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [overrides.settingsTab, handleCheckReleases]);
+
+  const handleInstallRelease = useCallback(
+    async (release: GitHubReleaseInfo) => {
+      if (!release.installerAsset) return;
+      setInstallingTag(release.tagName);
+      setReleaseError(null);
+      setInstallStatus(null);
+      try {
+        const res = await installGithubRelease({
+          tagName: release.tagName,
+          assetName: release.installerAsset.name,
+          downloadUrl: release.installerAsset.downloadUrl,
+          apiUrl: release.installerAsset.apiUrl,
+          githubToken,
+        });
+        setInstallStatus(res.message);
+      } catch (err) {
+        setReleaseError(String(err));
+        setInstallingTag(null);
+      }
+    },
+    [githubToken]
+  );
+
+  const handleOpenExternalUrl = useCallback((url: string) => {
+    void openExternalUrl(url).catch(() => {});
+  }, []);
+
   const handleSyncCalendar = async () => {
     setCalendarSyncBusy(true);
     setSyncFeedback(null);
@@ -985,6 +1063,7 @@ export function App() {
             listPercent={summary.percent}
             overdueCount={summary.overdueCount}
             aiCount={summary.aiCount}
+            updateAvailable={Boolean(releaseInfo?.updateAvailable)}
             onTogglePin={() => {
               const next = !state.settings.alwaysOnTop;
               handleUpdateSettings({ alwaysOnTop: next });
@@ -997,6 +1076,7 @@ export function App() {
             onCycleTheme={handleCycleTheme}
             onOpenSettings={() => {
               setGlassTestOpen(false);
+              setSettingsTab(releaseInfo?.updateAvailable ? 'updates' : 'general');
               setSettingsOpen(true);
             }}
             onMinimize={() => void minimizeWindow()}
@@ -1314,6 +1394,20 @@ export function App() {
               )}
               <button
                 type="button"
+                className={`lang-chip version-chip ${releaseInfo?.updateAvailable ? 'is-update-ready' : ''}`}
+                onClick={() => {
+                  setGlassTestOpen(false);
+                  setSettingsTab('updates');
+                  setSettingsOpen(true);
+                }}
+                title={copy.settings.footerUpdateTooltip}
+              >
+                {releaseInfo?.updateAvailable && releaseInfo.latestVersion
+                  ? `↑ v${releaseInfo.latestVersion}`
+                  : `v${appVersion}`}
+              </button>
+              <button
+                type="button"
                 className="lang-chip"
                 onClick={() =>
                   handleUpdateSettings({
@@ -1405,7 +1499,14 @@ export function App() {
         <SettingsModal
           copy={copy}
           settings={state.settings}
-          initialTab={overrides.settingsTab ?? 'general'}
+          initialTab={settingsTab}
+          appVersion={appVersion}
+          releaseInfo={releaseInfo}
+          releaseBusy={releaseBusy}
+          releaseError={releaseError}
+          installingTag={installingTag}
+          installStatus={installStatus}
+          githubToken={githubToken}
           autostartEnabled={autostartEnabled}
           autostartBusy={autostartBusy}
           adaptiveBusy={adaptiveBusy}
@@ -1430,6 +1531,10 @@ export function App() {
           onRefreshAdaptivePalette={(base) => void handleRefreshAdaptivePalette(base)}
           onSyncObsidian={() => void handleSyncObsidian()}
           onSyncCalendar={() => void handleSyncCalendar()}
+          onChangeGithubToken={setGithubToken}
+          onCheckReleases={() => void handleCheckReleases()}
+          onInstallRelease={(rel) => void handleInstallRelease(rel)}
+          onOpenExternalUrl={handleOpenExternalUrl}
           onQuitApp={() => void quitApp()}
         />
       )}

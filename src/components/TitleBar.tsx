@@ -26,6 +26,7 @@ interface TitleBarProps {
   listPercent: number;
   overdueCount: number;
   aiCount: number;
+  updateAvailable?: boolean;
   onTogglePin: () => void;
   onToggleSticky: () => void;
   onToggleWindowMode: () => void;
@@ -46,6 +47,7 @@ export const TitleBar = memo(function TitleBar({
   listPercent,
   overdueCount,
   aiCount,
+  updateAvailable = false,
   onTogglePin,
   onToggleSticky,
   onToggleWindowMode,
@@ -144,7 +146,7 @@ export const TitleBar = memo(function TitleBar({
           </button>
           <button
             type="button"
-            className="icon-btn"
+            className={`icon-btn ${updateAvailable ? 'has-update-dot' : ''}`}
             onClick={onOpenSettings}
             title={copy.header.settingsTooltip}
             aria-label={copy.header.settingsTooltip}

@@ -2,6 +2,7 @@ mod icon_gen;
 mod integrations;
 mod models;
 mod storage;
+mod updater;
 mod wallpaper;
 mod win_native;
 
@@ -21,6 +22,11 @@ use crate::integrations::{
 use crate::models::{AdaptivePalette, AppSettings, AppStateData};
 use crate::storage::{
     get_file_mtime_ms, load_state_from_path, save_state_to_path, state_file_path,
+};
+use crate::updater::{
+    check_github_releases as fetch_releases_blocking,
+    download_and_schedule_install as install_release_blocking,
+    open_https_url, ReleaseCheckResult, UpdateInstallResult, CURRENT_VERSION,
 };
 use crate::wallpaper::extract_current_wallpaper_palette;
 use crate::win_native::{apply_window_backdrop, watch_directory_events};
@@ -319,6 +325,48 @@ fn minimize_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_app_version() -> String {
+    CURRENT_VERSION.to_string()
+}
+
+#[tauri::command]
+async fn check_github_releases(github_token: Option<String>) -> Result<ReleaseCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_releases_blocking(github_token))
+        .await
+        .map_err(|e| format!("Updater task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn install_github_release(
+    app: AppHandle,
+    tag_name: String,
+    asset_name: String,
+    download_url: String,
+    api_url: String,
+    github_token: Option<String>,
+) -> Result<UpdateInstallResult, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        install_release_blocking(&tag_name, &asset_name, &download_url, &api_url, github_token)
+    })
+    .await
+    .map_err(|e| format!("Installer download task failed: {e}"))??;
+
+    // Exit cleanly right after returning so the NSIS installer can overwrite pinlist.exe and relaunch
+    let exit_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        exit_handle.exit(0);
+    });
+
+    Ok(res)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    open_https_url(&url)
+}
+
+#[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
 }
@@ -478,6 +526,10 @@ pub fn run() {
             sync_calendar,
             get_autostart_enabled,
             set_autostart_enabled,
+            get_app_version,
+            check_github_releases,
+            install_github_release,
+            open_external_url,
             hide_window,
             minimize_window,
             quit_app

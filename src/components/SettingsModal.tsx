@@ -8,10 +8,12 @@ import type {
   AppSettings,
   CornerStyle,
   Density,
+  GitHubReleaseInfo,
   GlassBackdrop,
   IntegrationInfo,
   IntegrationSettings,
   Language,
+  ReleaseCheckResult,
   SurfaceStyle,
   ThemeMode,
   WidgetChromeMode,
@@ -19,12 +21,27 @@ import type {
   WindowMode,
 } from '../types/models';
 import { playReminderChime } from '../utils/progress';
-import { BellIcon, CloseIcon, CopyIcon, DropletIcon, RefreshIcon } from './Icons';
+import {
+  BellIcon,
+  CloseIcon,
+  CopyIcon,
+  DownloadIcon,
+  DropletIcon,
+  ExternalLinkIcon,
+  RefreshIcon,
+} from './Icons';
 
 interface SettingsModalProps {
   copy: Copy;
   settings: AppSettings;
   initialTab?: SettingsTab;
+  appVersion: string;
+  releaseInfo: ReleaseCheckResult | null;
+  releaseBusy: boolean;
+  releaseError: string | null;
+  installingTag: string | null;
+  installStatus: string | null;
+  githubToken: string;
   autostartEnabled: boolean;
   autostartBusy: boolean;
   adaptiveBusy: boolean;
@@ -43,6 +60,10 @@ interface SettingsModalProps {
   onRefreshAdaptivePalette: (base: AdaptiveBase) => void;
   onSyncObsidian: () => void;
   onSyncCalendar: () => void;
+  onChangeGithubToken: (token: string) => void;
+  onCheckReleases: () => void;
+  onInstallRelease: (release: GitHubReleaseInfo) => void;
+  onOpenExternalUrl: (url: string) => void;
   onQuitApp: () => void;
 }
 
@@ -134,6 +155,13 @@ export function SettingsModal({
   copy,
   settings,
   initialTab = 'general',
+  appVersion,
+  releaseInfo,
+  releaseBusy,
+  releaseError,
+  installingTag,
+  installStatus,
+  githubToken,
   autostartEnabled,
   autostartBusy,
   adaptiveBusy,
@@ -152,16 +180,48 @@ export function SettingsModal({
   onRefreshAdaptivePalette,
   onSyncObsidian,
   onSyncCalendar,
+  onChangeGithubToken,
+  onCheckReleases,
+  onInstallRelease,
+  onOpenExternalUrl,
   onQuitApp,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [info, setInfo] = useState<IntegrationInfo | null>(null);
   const [mcpClient, setMcpClient] = useState<McpClient>('hermes');
   const [copied, setCopied] = useState(false);
+  const [showTokenBox, setShowTokenBox] = useState(false);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     void getIntegrationInfo().then(setInfo).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (tab === 'updates' && !releaseInfo && !releaseBusy) {
+      onCheckReleases();
+    }
+  }, [tab, releaseInfo, releaseBusy, onCheckReleases]);
+
+  const formatReleaseDate = (iso: string): string => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+    return d.toLocaleDateString(settings.language === 'tr' ? 'tr-TR' : 'en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  };
+
+  const formatBytes = (bytes: number): string => {
+    if (!bytes || bytes <= 0) return '';
+    const mb = bytes / (1024 * 1024);
+    return `${mb.toFixed(1)} MB`;
+  };
 
   const themeLabel = (id: ThemeMode): string => {
     switch (id) {
@@ -217,20 +277,27 @@ export function SettingsModal({
         </div>
 
         <div className="modal-tabs">
-          {(['general', 'appearance', 'modules', 'integrations'] as SettingsTab[]).map((t) => (
+          {(['general', 'appearance', 'modules', 'integrations', 'updates'] as SettingsTab[]).map((t) => (
             <button
               key={t}
               type="button"
               className={`modal-tab-btn ${tab === t ? 'is-active' : ''}`}
               onClick={() => setTab(t)}
             >
-              {t === 'general'
-                ? copy.settings.tabGeneral
-                : t === 'appearance'
-                  ? copy.settings.tabAppearance
-                  : t === 'modules'
-                    ? copy.settings.tabModules
-                    : copy.settings.tabIntegrations}
+              <span>
+                {t === 'general'
+                  ? copy.settings.tabGeneral
+                  : t === 'appearance'
+                    ? copy.settings.tabAppearance
+                    : t === 'modules'
+                      ? copy.settings.tabModules
+                      : t === 'integrations'
+                        ? copy.settings.tabIntegrations
+                        : copy.settings.tabUpdates}
+              </span>
+              {t === 'updates' && releaseInfo?.updateAvailable && (
+                <span className="tab-update-dot" aria-hidden="true" />
+              )}
             </button>
           ))}
         </div>
@@ -861,6 +928,178 @@ export function SettingsModal({
               </div>
 
               {syncFeedback && <div className="sync-feedback-banner">{syncFeedback}</div>}
+            </>
+          )}
+
+          {tab === 'updates' && (
+            <>
+              <div className="integration-card updates-summary-card">
+                <div className="updates-head-row">
+                  <div className="setting-copy">
+                    <div className="integration-title">{copy.settings.updatesTitle}</div>
+                    <div className="setting-desc">{copy.settings.updatesDesc}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-xs-primary"
+                    disabled={releaseBusy || installingTag !== null}
+                    onClick={onCheckReleases}
+                  >
+                    <RefreshIcon size={11} />
+                    <span>
+                      {releaseBusy
+                        ? copy.settings.checkingUpdatesButton
+                        : copy.settings.checkUpdatesButton}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="updates-meta-strip">
+                  <span className="updates-ver-pill">
+                    {copy.settings.currentVersionLabel}: <strong>v{appVersion}</strong>
+                  </span>
+                  {releaseInfo && (
+                    <span
+                      className={`updates-status-pill ${
+                        releaseInfo.updateAvailable ? 'is-available' : 'is-current'
+                      }`}
+                    >
+                      {releaseInfo.updateAvailable
+                        ? `${copy.settings.updateAvailableBadge} (v${releaseInfo.latestVersion})`
+                        : copy.settings.upToDateBadge}
+                    </span>
+                  )}
+                </div>
+
+                <div className="updates-token-toggle-row">
+                  <button
+                    type="button"
+                    className="btn-xs-ghost"
+                    onClick={() => setShowTokenBox((prev) => !prev)}
+                  >
+                    {copy.settings.updatesTokenToggle}
+                  </button>
+                  <span className="mono-hint">canyrtcn/Pinlist</span>
+                </div>
+
+                {showTokenBox && (
+                  <label className="detail-field">
+                    <span className="setting-desc">{copy.settings.updatesTokenDesc}</span>
+                    <input
+                      type="password"
+                      className="detail-input"
+                      placeholder={copy.settings.updatesTokenPlaceholder}
+                      value={githubToken}
+                      onChange={(e) => onChangeGithubToken(e.target.value)}
+                    />
+                  </label>
+                )}
+              </div>
+
+              {releaseError && (
+                <div className="sync-feedback-banner is-error">{releaseError}</div>
+              )}
+
+              {installStatus && (
+                <div className="sync-feedback-banner">{installStatus}</div>
+              )}
+
+              <div className="release-list">
+                {releaseInfo && releaseInfo.releases.length === 0 && !releaseBusy && (
+                  <div className="setting-desc">{copy.settings.noReleasesFound}</div>
+                )}
+
+                {releaseInfo?.releases.map((rel, idx) => {
+                  const isInstallingThis = installingTag === rel.tagName;
+                  const hasInstaller = Boolean(rel.installerAsset);
+                  const isLatest = idx === 0 && !rel.prerelease;
+                  const noteLines = rel.body
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .slice(0, 4);
+
+                  return (
+                    <div
+                      key={rel.tagName}
+                      className={`release-card ${rel.isNewer ? 'is-newer' : ''} ${
+                        rel.isCurrent ? 'is-current' : ''
+                      }`}
+                    >
+                      <div className="release-card-top">
+                        <div className="release-title-group">
+                          <span className="release-tag">{rel.tagName}</span>
+                          {isLatest && (
+                            <span className="release-badge is-latest">
+                              {copy.settings.latestBadge}
+                            </span>
+                          )}
+                          {rel.isCurrent && (
+                            <span className="release-badge is-installed">
+                              {copy.settings.currentBadge}
+                            </span>
+                          )}
+                          {rel.prerelease && (
+                            <span className="release-badge is-pre">
+                              {copy.settings.prereleaseBadge}
+                            </span>
+                          )}
+                        </div>
+                        <span className="release-date">
+                          {formatReleaseDate(rel.publishedAt)}
+                        </span>
+                      </div>
+
+                      {rel.name && rel.name !== rel.tagName && (
+                        <div className="release-name">{rel.name}</div>
+                      )}
+
+                      {noteLines.length > 0 && (
+                        <div className="release-notes">
+                          {noteLines.map((line, lineIdx) => (
+                            <div key={lineIdx} className="release-note-line">
+                              {line.replace(/^[-*#\s]+/, '')}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="release-card-actions">
+                        {hasInstaller ? (
+                          <button
+                            type="button"
+                            className={rel.isNewer ? 'btn-xs-primary' : 'btn-xs-ghost'}
+                            disabled={installingTag !== null || releaseBusy}
+                            onClick={() => onInstallRelease(rel)}
+                          >
+                            <DownloadIcon size={11} />
+                            <span>
+                              {isInstallingThis
+                                ? copy.settings.installingButton
+                                : rel.isNewer
+                                  ? `${copy.settings.installUpdateButton} (${formatBytes(rel.installerAsset!.size)})`
+                                  : `${copy.settings.reinstallButton} (${formatBytes(rel.installerAsset!.size)})`}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="setting-desc">{copy.settings.noInstallerAsset}</span>
+                        )}
+
+                        {rel.htmlUrl && (
+                          <button
+                            type="button"
+                            className="btn-xs-ghost"
+                            onClick={() => onOpenExternalUrl(rel.htmlUrl)}
+                          >
+                            <ExternalLinkIcon size={11} />
+                            <span>{copy.settings.viewOnGithub}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </>
           )}
         </div>

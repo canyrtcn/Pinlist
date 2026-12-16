@@ -6,8 +6,10 @@ import type {
   GlassBackdrop,
   IntegrationInfo,
   Language,
+  ReleaseCheckResult,
   SyncResult,
   ThemeMode,
+  UpdateInstallResult,
   WidgetChromeMode,
   WindowMode,
 } from '../types/models';
@@ -18,7 +20,7 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export type SettingsTab = 'general' | 'appearance' | 'modules' | 'integrations';
+export type SettingsTab = 'general' | 'appearance' | 'modules' | 'integrations' | 'updates';
 
 export interface PreviewOverrides {
   theme?: ThemeMode;
@@ -28,6 +30,7 @@ export interface PreviewOverrides {
   openSettings?: boolean;
   settingsTab?: SettingsTab;
   stickyHidden?: boolean;
+  chromeMode?: WidgetChromeMode;
   glassTest?: boolean;
   glassOpacity?: number;
 }
@@ -43,7 +46,7 @@ const VALID_THEMES: ThemeMode[] = [
   'light',
   'midnight',
 ];
-const VALID_STABS: SettingsTab[] = ['general', 'appearance', 'modules', 'integrations'];
+const VALID_STABS: SettingsTab[] = ['general', 'appearance', 'modules', 'integrations', 'updates'];
 
 export function readPreviewOverrides(): PreviewOverrides {
   if (typeof window === 'undefined') return {};
@@ -55,9 +58,16 @@ export function readPreviewOverrides(): PreviewOverrides {
   const settings = params.get('settings');
   const stab = params.get('stab') as SettingsTab | null;
   const sticky = params.get('sticky');
+  const chrome = params.get('chrome');
   const glassTest = params.get('glasstest');
   const opacityRaw = params.get('opacity');
   const opacityNum = opacityRaw ? Number(opacityRaw) : NaN;
+  const chromeMode:
+    | WidgetChromeMode
+    | undefined =
+    chrome === 'always' || chrome === 'auto_hide' || chrome === 'manual'
+      ? chrome
+      : undefined;
   return {
     theme: theme && VALID_THEMES.includes(theme) ? theme : undefined,
     language: lang === 'tr' || lang === 'en' ? lang : undefined,
@@ -66,6 +76,7 @@ export function readPreviewOverrides(): PreviewOverrides {
     openSettings: settings === '1' || settings === 'true',
     settingsTab: stab && VALID_STABS.includes(stab) ? stab : undefined,
     stickyHidden: sticky === '1' || sticky === 'true',
+    chromeMode,
     glassTest: glassTest === '1' || glassTest === 'true',
     glassOpacity: Number.isFinite(opacityNum) ? Math.max(10, Math.min(98, Math.round(opacityNum))) : undefined,
   };
@@ -140,13 +151,13 @@ function createPreviewSeed(): AppStateData {
         {
           id: 'task-1',
           listId: 'list-focus',
-          title: 'Ship Pinlist v0.4.0 desktop release',
+          title: 'Ship Pinlist v0.5.0 desktop release',
           completed: false,
           progress: 67,
           subtasks: [
             { id: 'sub-1', title: 'Adaptive wallpaper palette default', completed: true, status: 'done', note: null },
             { id: 'sub-2', title: 'Selective Obsidian #pinlist vault sync', completed: true, status: 'done', note: null },
-            { id: 'sub-3', title: 'Package Windows NSIS installer & portable zip', completed: false, status: 'in_progress', note: null },
+            { id: 'sub-3', title: 'In-app GitHub Releases updater & Windows setup', completed: false, status: 'in_progress', note: null },
           ],
           createdAt: now - 180000,
           completedAt: null,
@@ -157,7 +168,7 @@ function createPreviewSeed(): AppStateData {
           reminderFired: false,
           recurrence: 'none',
           notes: 'Finish current milestone before starting any new side project.',
-          nextStep: 'Verify Windows installer and publish release notes',
+          nextStep: 'Verify Windows setup & publish release',
           source: 'hermes',
           sourceMeta: 'MCP:hermes',
           calendarEventId: null,
@@ -605,6 +616,105 @@ export async function quitApp(): Promise<void> {
   if (!isTauriRuntime()) return;
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('quit_app');
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return '0.5.0';
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('get_app_version');
+}
+
+export async function checkGithubReleases(githubToken?: string): Promise<ReleaseCheckResult> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<ReleaseCheckResult>('check_github_releases', {
+      githubToken: githubToken?.trim() || null,
+    });
+  }
+  return {
+    ok: true,
+    currentVersion: '0.5.0',
+    repo: 'canyrtcn/Pinlist',
+    latestVersion: '0.5.0',
+    updateAvailable: false,
+    authMode: 'preview',
+    message: 'Up to date (v0.5.0)',
+    releases: [
+      {
+        tagName: 'v0.5.0',
+        version: '0.5.0',
+        name: 'Pinlist v0.5.0 — In-App Updater & UI Polish',
+        body: '- In-app GitHub Releases viewer & one-click Windows installer updater\n- Refined responsive layout across compact & expanded inspector views',
+        publishedAt: '2026-12-16T04:00:00Z',
+        htmlUrl: 'https://github.com/canyrtcn/Pinlist/releases/tag/v0.5.0',
+        prerelease: false,
+        isCurrent: true,
+        isNewer: false,
+        installerAsset: {
+          id: 101,
+          name: 'Pinlist_0.5.0_x64-setup.exe',
+          size: 2621440,
+          downloadUrl: 'https://github.com/canyrtcn/Pinlist/releases/download/v0.5.0/Pinlist_0.5.0_x64-setup.exe',
+          apiUrl: '',
+        },
+        portableAsset: null,
+      },
+      {
+        tagName: 'v0.4.0',
+        version: '0.4.0',
+        name: 'Pinlist v0.4.0 — Windows x64',
+        body: '- Wallpaper-adaptive default theme & dynamic icon sync\n- Selective Obsidian #pinlist sync & zero-dependency MCP bridge',
+        publishedAt: '2026-12-15T22:00:00Z',
+        htmlUrl: 'https://github.com/canyrtcn/Pinlist/releases/tag/v0.4.0',
+        prerelease: false,
+        isCurrent: false,
+        isNewer: false,
+        installerAsset: {
+          id: 99,
+          name: 'Pinlist_0.4.0_x64-setup.exe',
+          size: 2551152,
+          downloadUrl: 'https://github.com/canyrtcn/Pinlist/releases/download/v0.4.0/Pinlist_0.4.0_x64-setup.exe',
+          apiUrl: '',
+        },
+        portableAsset: null,
+      },
+    ],
+  };
+}
+
+export async function installGithubRelease(params: {
+  tagName: string;
+  assetName: string;
+  downloadUrl: string;
+  apiUrl: string;
+  githubToken?: string;
+}): Promise<UpdateInstallResult> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<UpdateInstallResult>('install_github_release', {
+      tagName: params.tagName,
+      assetName: params.assetName,
+      downloadUrl: params.downloadUrl,
+      apiUrl: params.apiUrl,
+      githubToken: params.githubToken?.trim() || null,
+    });
+  }
+  return {
+    ok: true,
+    tagName: params.tagName,
+    installerPath: 'preview',
+    relaunchScheduled: false,
+    message: `Preview mode: would install ${params.tagName}`,
+  };
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_external_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 export async function startWindowDrag(): Promise<void> {

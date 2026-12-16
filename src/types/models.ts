@@ -156,3 +156,44 @@ export interface IntegrationInfo {
   detectedGoogleToken: string | null;
   detectedWallpaper: string | null;
 }
+
+export interface ReleaseAssetInfo {
+  id: number;
+  name: string;
+  size: number;
+  downloadUrl: string;
+  apiUrl: string;
+}
+
+export interface GitHubReleaseInfo {
+  tagName: string;
+  version: string;
+  name: string;
+  body: string;
+  publishedAt: string;
+  htmlUrl: string;
+  prerelease: boolean;
+  isCurrent: boolean;
+  isNewer: boolean;
+  installerAsset: ReleaseAssetInfo | null;
+  portableAsset: ReleaseAssetInfo | null;
+}
+
+export interface ReleaseCheckResult {
+  ok: boolean;
+  currentVersion: string;
+  repo: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  authMode: string;
+  releases: GitHubReleaseInfo[];
+  message: string;
+}
+
+export interface UpdateInstallResult {
+  ok: boolean;
+  tagName: string;
+  installerPath: string;
+  relaunchScheduled: boolean;
+  message: string;
+}

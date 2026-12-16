@@ -939,6 +939,22 @@ body,
   color: var(--danger);
 }
 
+.icon-btn.has-update-dot {
+  position: relative;
+}
+
+.icon-btn.has-update-dot::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-bright);
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+}
+
 /* Reminder Banner */
 .reminder-alert-banner {
   display: flex;
@@ -1449,8 +1465,19 @@ body,
 }
 
 /* Task Card */
+.task-list-scroll > *,
+.modal-body > *,
+.release-list > *,
+.details-panel > * {
+  flex-shrink: 0;
+}
+
 .task-card {
   position: relative;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+  flex-shrink: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
@@ -1484,7 +1511,9 @@ body,
 .task-top-row {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
 }
 
 .task-check {
@@ -1513,8 +1542,10 @@ body,
 }
 
 .task-title-btn {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   border: none;
   background: transparent;
   padding: 0;
@@ -1526,6 +1557,8 @@ body,
 }
 
 .task-title {
+  display: block;
+  max-width: 100%;
   font-size: 13px;
   font-weight: 600;
   color: var(--fg-primary);
@@ -1538,6 +1571,8 @@ body,
 }
 
 .task-next-preview {
+  display: block;
+  max-width: 100%;
   font-size: 11px;
   color: var(--fg-muted);
   white-space: nowrap;
@@ -2157,15 +2192,26 @@ body,
 }
 
 .modal-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--fg-muted);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 6px 4px 8px;
+  padding: 6px 3px 8px;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.tab-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-bright);
+  flex-shrink: 0;
 }
 
 .modal-tab-btn.is-active {
@@ -2360,6 +2406,197 @@ body,
   border: 1px solid var(--accent-border);
   color: var(--fg-primary);
   font-size: 11.5px;
+}
+
+.sync-feedback-banner.is-error {
+  background: var(--danger-soft);
+  border-color: rgba(248, 113, 113, 0.36);
+  color: var(--danger);
+}
+
+/* In-App GitHub Releases Updater */
+.version-chip {
+  font-variant-numeric: tabular-nums;
+}
+
+.version-chip.is-update-ready {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.updates-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.updates-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.updates-ver-pill {
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+
+.updates-ver-pill strong {
+  color: var(--fg-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.updates-status-pill.is-current {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  color: #34d399;
+}
+
+[data-theme='light'] .updates-status-pill.is-current,
+[data-theme='paper-note'] .updates-status-pill.is-current,
+[data-theme='ceramic-frost'] .updates-status-pill.is-current {
+  color: #047857;
+}
+
+.updates-status-pill.is-available {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.updates-token-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.release-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.release-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.release-card.is-newer {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent-soft) 42%, var(--bg-input));
+}
+
+.release-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.release-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.release-tag {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--fg-primary);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.release-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.release-badge.is-latest {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.release-badge.is-installed {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  color: #34d399;
+}
+
+[data-theme='light'] .release-badge.is-installed,
+[data-theme='paper-note'] .release-badge.is-installed,
+[data-theme='ceramic-frost'] .release-badge.is-installed {
+  color: #047857;
+}
+
+.release-badge.is-pre {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.release-date {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.release-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+
+.release-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.release-note-line {
+  font-size: 11px;
+  color: var(--fg-muted);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.release-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .toggle-switch {
