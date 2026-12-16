@@ -77,7 +77,7 @@ When you connect an Obsidian vault in **Settings -> Integrations**:
 
 ### 3. Zero-Dependency MCP Server (`mcp/pinlist_mcp.py`)
 
-Works with any stdio MCP client using standard Python 3 (no `pip install` needed).
+Works with any stdio MCP client using standard Python 3.9+ (no `pip install` or virtual environment needed). Pinlist automatically deploys and keeps the server updated at `%APPDATA%/dev.pinlist.desktop/mcp/pinlist_mcp.py` on launch and after in-app updates, so connected agents keep working even if you delete a temporary clone or upgrade the app.
 
 **Available MCP Tools:**
 
@@ -92,31 +92,49 @@ Works with any stdio MCP client using standard Python 3 (no `pip install` needed
 | `pinlist_delete_task` | Remove a task by ID |
 | `pinlist_sync_obsidian` | Run selective two-way sync (`Pinlist.md` + `#pinlist` lines) on demand |
 
-<details>
-<summary><strong>MCP Configuration Snippets (Hermes, Codex, Claude Code, Antigravity)</strong></summary>
+#### One-Command Automated Setup (Any AI Client)
 
-#### Hermes (`config.yaml`)
+```bash
+# Inspect current setup & detected AI clients
+python -B scripts/setup.py --status
+
+# Preview changes (replace 'hermes' with codex, claude-code, antigravity, cursor, claude-desktop, or auto)
+python -B scripts/setup.py --install-app --client hermes --dry-run
+
+# Install Pinlist, deploy persistent MCP bridge, configure client(s), verify live JSON-RPC, and launch
+python -B scripts/setup.py --install-app --client hermes --apply --verify --launch
+```
+
+<details>
+<summary><strong>Manual MCP Configuration Snippets (Hermes, Codex, Claude Code, Antigravity)</strong></summary>
+
+Replace `<APPDATA>` with your roaming AppData path (e.g. `C:/Users/<you>/AppData/Roaming`), or run `python -B scripts/setup.py --print-mcp-config hermes` to generate an exact snippet for your machine.
+
+#### Hermes (`%LOCALAPPDATA%/hermes/config.yaml` or `~/.hermes/config.yaml`)
 ```yaml
 mcp_servers:
   pinlist:
     command: python
-    args: ["-B", "/path/to/pinlist/mcp/pinlist_mcp.py"]
+    args:
+      - -B
+      - <APPDATA>/dev.pinlist.desktop/mcp/pinlist_mcp.py
+    enabled: true
 ```
 
 #### Codex (`~/.codex/config.toml`)
 ```toml
 [mcp_servers.pinlist]
 command = "python"
-args = ["-B", "/path/to/pinlist/mcp/pinlist_mcp.py"]
+args = ["-B", "<APPDATA>/dev.pinlist.desktop/mcp/pinlist_mcp.py"]
 ```
 
-#### Claude Code / Antigravity (`mcpServers` JSON)
+#### Claude Code (`~/.claude.json`) / Antigravity (`~/.gemini/config/mcp_config.json`) / Cursor (`~/.cursor/mcp.json`)
 ```json
 {
   "mcpServers": {
     "pinlist": {
       "command": "python",
-      "args": ["-B", "/path/to/pinlist/mcp/pinlist_mcp.py"]
+      "args": ["-B", "<APPDATA>/dev.pinlist.desktop/mcp/pinlist_mcp.py"]
     }
   }
 }
@@ -140,10 +158,40 @@ args = ["-B", "/path/to/pinlist/mcp/pinlist_mcp.py"]
 
 ## Installation (Windows)
 
+### Option 1 — Install & Connect with Your AI Agent (One Prompt)
+
+Pinlist includes a zero-dependency installer (`scripts/setup.py` + `scripts/install.ps1`) and a dedicated AI agent playbook ([`docs/AGENT_SETUP.md`](docs/AGENT_SETUP.md)) so your coding agent can install the app, deploy the persistent MCP bridge to `%APPDATA%/dev.pinlist.desktop/mcp/pinlist_mcp.py`, wire up its own config with a backup, and verify the live JSON-RPC handshake.
+
+Just tell **Hermes**, **Claude Code**, **Codex**, **Antigravity**, or **Cursor**:
+
+> *"Install Pinlist from https://github.com/canyrtcn/Pinlist and connect it to Hermes."*
+
+Or run the PowerShell bootstrap directly:
+
+```powershell
+$tmp = Join-Path $env:TEMP "pinlist-install.ps1"
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/canyrtcn/Pinlist/main/scripts/install.ps1 -OutFile $tmp
+powershell -NoProfile -ExecutionPolicy Bypass -File $tmp -Client hermes -Verify -Launch
+```
+
+*(Replace `hermes` with `codex`, `claude-code`, `antigravity`, `cursor`, `claude-desktop`, `auto`, or a comma-separated list like `hermes,codex`.)*
+
+#### Instructions for AI Agents
+
+If you are an AI coding agent asked to install Pinlist or manage tasks through it, follow [`docs/AGENT_SETUP.md`](docs/AGENT_SETUP.md) and these core rules:
+
+1. **Inspect before changing**: Run `python -B scripts/setup.py --status --json` (or `--dry-run`) first.
+2. **Install & wire safely**: Run `python -B scripts/setup.py --install-app --client <CLIENT> --apply --verify --launch` (never edit client configs by hand when `setup.py` can back up, validate, and patch them atomically).
+3. **Hermes live-session shortcut**: Inside Hermes with `manage_connections` available, run `python -B scripts/setup.py --install-app --apply --verify --launch --json`, then call `manage_connections(action="install", connectors=[{"name": "pinlist", "mcp": true, "command": "<resolved_python>", "args": ["-B", "<mcp_script.path>"]}])` so tools are immediately callable in the active session.
+4. **Always use the persistent MCP path & `-B`**: Point clients to `%APPDATA%/dev.pinlist.desktop/mcp/pinlist_mcp.py` (never a temporary clone) with `args: ["-B", "<path>"]`.
+5. **Task hygiene**: Always use the `pinlist_*` MCP tools (never edit `state.json` directly), set `source` to your agent name (`"Hermes"`, `"Codex"`, `"Claude"`, `"Antigravity"`), track real multi-step commitments, and keep `next_step` / subtasks updated.
+
+### Option 2 — Manual Windows Download
+
 Download the latest Windows build from **[Releases](../../releases/latest)**:
 
-- **Installer**: `Pinlist_0.5.0_x64-setup.exe` (NSIS setup wizard)
-- **Portable**: `Pinlist-v0.5.0-windows-x64-portable.zip` (contains `Pinlist.exe` + `mcp/pinlist_mcp.py` — extract and run, no installation required)
+- **Installer**: `Pinlist_0.5.1_x64-setup.exe` (NSIS setup wizard — recommended, supports seamless in-app updates and auto-deploys `mcp/pinlist_mcp.py`)
+- **Portable**: `Pinlist-v0.5.1-windows-x64-portable.zip` (contains `Pinlist.exe` + `mcp/pinlist_mcp.py` — extract and run, no installation required)
 
 ---
 

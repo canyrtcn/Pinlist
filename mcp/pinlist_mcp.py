@@ -743,6 +743,9 @@ def send_msg(obj: dict[str, Any]) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"):
+        print("pinlist-mcp 0.5.1")
+        return
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stdout, "reconfigure"):
@@ -760,17 +763,22 @@ def main() -> None:
         params = req.get("params") or {}
 
         if method == "initialize":
+            client_proto = params.get("protocolVersion")
+            supported = ("2024-11-05", "2025-03-26", "2025-06-18")
+            proto = client_proto.strip() if isinstance(client_proto, str) and client_proto.strip() in supported else "2024-11-05"
             send_msg({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": "2024-11-05",
+                    "protocolVersion": proto,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "pinlist-mcp", "version": "0.4.0"},
+                    "serverInfo": {"name": "pinlist-mcp", "version": "0.5.1"},
                 },
             })
         elif method == "notifications/initialized":
             continue
+        elif method == "ping":
+            send_msg({"jsonrpc": "2.0", "id": req_id, "result": {}})
         elif method == "tools/list":
             send_msg({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
         elif method == "tools/call":

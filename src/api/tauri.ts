@@ -619,7 +619,7 @@ export async function quitApp(): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '0.5.0';
+  if (!isTauriRuntime()) return '0.5.1';
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<string>('get_app_version');
 }
@@ -633,13 +633,32 @@ export async function checkGithubReleases(githubToken?: string): Promise<Release
   }
   return {
     ok: true,
-    currentVersion: '0.5.0',
+    currentVersion: '0.5.1',
     repo: 'canyrtcn/Pinlist',
-    latestVersion: '0.5.0',
+    latestVersion: '0.5.1',
     updateAvailable: false,
     authMode: 'preview',
-    message: 'Up to date (v0.5.0)',
+    message: 'Up to date (v0.5.1)',
     releases: [
+      {
+        tagName: 'v0.5.1',
+        version: '0.5.1',
+        name: 'Pinlist v0.5.1 — AI Agent Installer & Persistent MCP Bridge',
+        body: '- Zero-dependency AI agent installer (scripts/setup.py + scripts/install.ps1)\n- Persistent auto-refreshed %APPDATA%/dev.pinlist.desktop/mcp/pinlist_mcp.py bridge',
+        publishedAt: '2026-12-16T08:00:00Z',
+        htmlUrl: 'https://github.com/canyrtcn/Pinlist/releases/tag/v0.5.1',
+        prerelease: false,
+        isCurrent: true,
+        isNewer: false,
+        installerAsset: {
+          id: 102,
+          name: 'Pinlist_0.5.1_x64-setup.exe',
+          size: 2621440,
+          downloadUrl: 'https://github.com/canyrtcn/Pinlist/releases/download/v0.5.1/Pinlist_0.5.1_x64-setup.exe',
+          apiUrl: '',
+        },
+        portableAsset: null,
+      },
       {
         tagName: 'v0.5.0',
         version: '0.5.0',
@@ -648,7 +667,7 @@ export async function checkGithubReleases(githubToken?: string): Promise<Release
         publishedAt: '2026-12-16T04:00:00Z',
         htmlUrl: 'https://github.com/canyrtcn/Pinlist/releases/tag/v0.5.0',
         prerelease: false,
-        isCurrent: true,
+        isCurrent: false,
         isNewer: false,
         installerAsset: {
           id: 101,

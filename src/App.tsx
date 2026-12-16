@@ -138,7 +138,7 @@ export function App() {
   const [subFilter, setSubFilter] = useState<SubFilter>('all');
   const [settingsOpen, setSettingsOpen] = useState(Boolean(overrides.openSettings));
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(overrides.settingsTab ?? 'general');
-  const [appVersion, setAppVersion] = useState<string>('0.5.0');
+  const [appVersion, setAppVersion] = useState<string>('0.5.1');
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
   const [releaseBusy, setReleaseBusy] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);

@@ -16,8 +16,8 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use crate::icon_gen::{build_icon_palette, preset_palette, render_theme_icon_rgba, IconPalette};
 use crate::integrations::{
-    detect_integration_info, export_obsidian_board, sync_calendar_state, sync_obsidian_state,
-    IntegrationInfo, SyncResult,
+    detect_integration_info, ensure_embedded_mcp_script, export_obsidian_board, sync_calendar_state,
+    sync_obsidian_state, IntegrationInfo, SyncResult,
 };
 use crate::models::{AdaptivePalette, AppSettings, AppStateData};
 use crate::storage::{
@@ -452,6 +452,7 @@ pub fn run() {
             tray_builder.build(app)?;
 
             if let Ok(path) = resolve_state_path(&handle) {
+                let _ = ensure_embedded_mcp_script(&path);
                 if let Ok(mut data) = load_state_from_path(&path) {
                     ensure_adaptive_palette_if_needed(&path, &mut data);
                     let rt = app.state::<RuntimeState>();

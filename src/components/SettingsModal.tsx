@@ -104,19 +104,20 @@ function buildMcpSnippet(client: McpClient, scriptPath: string): string {
     return `mcp_servers:
   pinlist:
     command: python
-    args: ["${norm}"]`;
+    args: ["-B", "${norm}"]
+    enabled: true`;
   }
   if (client === 'codex') {
     return `[mcp_servers.pinlist]
 command = "python"
-args = ["${norm}"]`;
+args = ["-B", "${norm}"]`;
   }
   return JSON.stringify(
     {
       mcpServers: {
         pinlist: {
           command: 'python',
-          args: [norm],
+          args: ['-B', norm],
         },
       },
     },

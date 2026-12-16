@@ -870,11 +870,61 @@ pub fn sync_calendar_state(mut state: AppStateData) -> Result<SyncResult, String
     })
 }
 
+const EMBEDDED_MCP_SCRIPT: &str = include_str!("../../mcp/pinlist_mcp.py");
+
+fn normalize_lf(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
+pub fn ensure_embedded_mcp_script(state_path: &Path) -> Option<PathBuf> {
+    let base_dir = state_path.parent()?;
+    let mcp_dir = base_dir.join("mcp");
+    let target = mcp_dir.join("pinlist_mcp.py");
+    let embedded_lf = normalize_lf(EMBEDDED_MCP_SCRIPT);
+    let needs_write = match fs::read_to_string(&target) {
+        Ok(existing) => normalize_lf(&existing) != embedded_lf,
+        Err(_) => true,
+    };
+    if needs_write {
+        if let Err(err) = fs::create_dir_all(&mcp_dir) {
+            eprintln!("[pinlist] failed to create mcp dir {}: {err}", mcp_dir.display());
+            return None;
+        }
+        let tmp = mcp_dir.join(format!("pinlist_mcp.{}.tmp", std::process::id()));
+        match fs::write(&tmp, embedded_lf.as_bytes()) {
+            Ok(()) => {
+                if let Err(rename_err) = fs::rename(&tmp, &target) {
+                    if let Err(write_err) = fs::write(&target, embedded_lf.as_bytes()) {
+                        eprintln!(
+                            "[pinlist] failed to deploy MCP script to {}: rename={rename_err}, write={write_err}",
+                            target.display()
+                        );
+                    }
+                }
+                let _ = fs::remove_file(&tmp);
+            }
+            Err(err) => {
+                eprintln!("[pinlist] failed to stage MCP script {}: {err}", tmp.display());
+            }
+        }
+    }
+    if target.exists() {
+        Some(target)
+    } else {
+        None
+    }
+}
+
 pub fn detect_integration_info(state_path: &Path) -> IntegrationInfo {
+    let ensured_mcp = ensure_embedded_mcp_script(state_path);
     let mut candidates = Vec::new();
+    if let Some(p) = ensured_mcp {
+        candidates.push(p);
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("mcp").join("pinlist_mcp.py"));
+            candidates.push(dir.join("resources").join("mcp").join("pinlist_mcp.py"));
             candidates.push(dir.join("..").join("mcp").join("pinlist_mcp.py"));
             candidates.push(dir.join("..").join("..").join("..").join("mcp").join("pinlist_mcp.py"));
         }
@@ -982,6 +1032,11 @@ END:VCALENDAR";
         assert!(written_md.contains("ai-first: true"));
         assert!(written_md.contains("date: "));
         assert!(written_md.contains("Tagged vault task"));
+
+        let state_path = tmp_vault.join("state.json");
+        let mcp_path = ensure_embedded_mcp_script(&state_path).expect("embedded mcp written");
+        assert!(mcp_path.ends_with(Path::new("mcp").join("pinlist_mcp.py")));
+        assert!(fs::read_to_string(&mcp_path).unwrap().contains("pinlist-mcp"));
         let _ = fs::remove_dir_all(&tmp_vault);
     }
 }
