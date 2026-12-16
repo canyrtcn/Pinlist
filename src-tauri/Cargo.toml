@@ -1,0 +1,24 @@
+[package]
+name = "pinlist"
+version = "0.4.0"
+description = "Lightweight desktop task & reminder widget with modular themes, AI MCP integration, Obsidian sync, and Calendar support."
+authors = ["Pinlist Contributors"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "pinlist_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"

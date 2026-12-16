@@ -1,0 +1,487 @@
+mod icon_gen;
+mod integrations;
+mod models;
+mod storage;
+mod wallpaper;
+mod win_native;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+use crate::icon_gen::{build_icon_palette, preset_palette, render_theme_icon_rgba, IconPalette};
+use crate::integrations::{
+    detect_integration_info, export_obsidian_board, sync_calendar_state, sync_obsidian_state,
+    IntegrationInfo, SyncResult,
+};
+use crate::models::{AdaptivePalette, AppSettings, AppStateData};
+use crate::storage::{
+    get_file_mtime_ms, load_state_from_path, save_state_to_path, state_file_path,
+};
+use crate::wallpaper::extract_current_wallpaper_palette;
+use crate::win_native::{apply_window_backdrop, watch_directory_events};
+
+const MAIN_TRAY_ID: &str = "main-tray";
+
+struct RuntimeState {
+    close_to_tray: AtomicBool,
+    hide_taskbar_in_widget: AtomicBool,
+    window_visible: Arc<AtomicBool>,
+    pending_sync: Arc<AtomicBool>,
+    last_known_mtime: Arc<AtomicU64>,
+}
+
+fn resolve_state_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
+    Ok(state_file_path(&dir))
+}
+
+fn is_light_theme(settings: &AppSettings) -> bool {
+    match settings.theme.as_str() {
+        "light" | "paper-note" | "ceramic-frost" => true,
+        "adaptive" => settings
+            .adaptive_palette
+            .as_ref()
+            .map(|p| p.mode.eq_ignore_ascii_case("light"))
+            .unwrap_or_else(|| settings.adaptive_base.eq_ignore_ascii_case("light")),
+        _ => false,
+    }
+}
+
+fn apply_window_mode_and_taskbar(app: &AppHandle, mode: &str, hide_taskbar_in_widget: bool) {
+    if let Some(window) = app.get_webview_window("main") {
+        let is_expanded = mode == "expanded";
+        let (w, h) = if is_expanded {
+            (860.0, 700.0)
+        } else {
+            (420.0, 680.0)
+        };
+        let _ = window.set_size(Size::Logical(LogicalSize {
+            width: w,
+            height: h,
+        }));
+        let _ = window.set_skip_taskbar(!is_expanded && hide_taskbar_in_widget);
+    }
+}
+
+fn apply_icon_palette(app: &AppHandle, pal: IconPalette) {
+    if let Some(window) = app.get_webview_window("main") {
+        let rgba64 = render_theme_icon_rgba(64, pal);
+        let _ = window.set_icon(Image::new_owned(rgba64, 64, 64));
+    }
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        let rgba32 = render_theme_icon_rgba(32, pal);
+        let _ = tray.set_icon(Some(Image::new_owned(rgba32, 32, 32)));
+    }
+}
+
+fn apply_settings_visuals(app: &AppHandle, settings: &AppSettings) {
+    let is_light = is_light_theme(settings);
+    let use_glass = settings.theme == "liquid-glass" || settings.glass_enabled;
+    let backdrop = if use_glass {
+        settings.glass_backdrop.as_str()
+    } else {
+        "none"
+    };
+    let corner = if settings.theme == "swiss-mono" {
+        "sharp"
+    } else {
+        settings.corner_style.as_str()
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        apply_window_backdrop(&window, backdrop, !is_light, corner);
+    }
+    let pal = if settings.theme == "adaptive" {
+        if let Some(ref ap) = settings.adaptive_palette {
+            build_icon_palette(&ap.canvas, &ap.surface, &ap.accent, &ap.accent_strong, is_light)
+        } else {
+            preset_palette("ember", &settings.accent_override)
+        }
+    } else {
+        preset_palette(&settings.theme, &settings.accent_override)
+    };
+    apply_icon_palette(app, pal);
+}
+
+fn ensure_adaptive_palette_if_needed(path: &std::path::Path, data: &mut AppStateData) {
+    if data.settings.theme == "adaptive" && data.settings.adaptive_palette.is_none() {
+        if let Ok(pal) = extract_current_wallpaper_palette(&data.settings.adaptive_base) {
+            data.settings.adaptive_palette = Some(pal);
+            let _ = save_state_to_path(path, data);
+        }
+    }
+}
+
+#[tauri::command]
+fn load_state(app: AppHandle, rt: State<'_, RuntimeState>) -> Result<AppStateData, String> {
+    let path = resolve_state_path(&app)?;
+    let mut data = load_state_from_path(&path)?;
+    ensure_adaptive_palette_if_needed(&path, &mut data);
+    rt.last_known_mtime
+        .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+    rt.close_to_tray
+        .store(data.settings.close_to_tray, Ordering::Relaxed);
+    rt.hide_taskbar_in_widget
+        .store(data.settings.hide_taskbar_in_widget, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(data.settings.always_on_top);
+    }
+    apply_window_mode_and_taskbar(
+        &app,
+        &data.settings.window_mode,
+        data.settings.hide_taskbar_in_widget,
+    );
+    apply_settings_visuals(&app, &data.settings);
+    Ok(data)
+}
+
+#[tauri::command]
+fn save_state(
+    app: AppHandle,
+    rt: State<'_, RuntimeState>,
+    data: AppStateData,
+) -> Result<(), String> {
+    let path = resolve_state_path(&app)?;
+    rt.close_to_tray
+        .store(data.settings.close_to_tray, Ordering::Relaxed);
+    rt.hide_taskbar_in_widget
+        .store(data.settings.hide_taskbar_in_widget, Ordering::Relaxed);
+    let saved = save_state_to_path(&path, &data)?;
+    rt.last_known_mtime
+        .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+    if saved.settings.integrations.obsidian_enabled
+        && saved.settings.integrations.obsidian_auto_sync
+        && !saved.settings.integrations.obsidian_vault_path.trim().is_empty()
+    {
+        let _ = export_obsidian_board(&saved);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_always_on_top(app: AppHandle, enabled: bool) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .set_always_on_top(enabled)
+            .map_err(|e| format!("Failed to set always on top: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_window_mode(
+    app: AppHandle,
+    rt: State<'_, RuntimeState>,
+    mode: String,
+) -> Result<(), String> {
+    let hide_tb = rt.hide_taskbar_in_widget.load(Ordering::Relaxed);
+    apply_window_mode_and_taskbar(&app, &mode, hide_tb);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_hide_taskbar_in_widget(
+    app: AppHandle,
+    rt: State<'_, RuntimeState>,
+    enabled: bool,
+    window_mode: String,
+) -> Result<(), String> {
+    rt.hide_taskbar_in_widget.store(enabled, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window("main") {
+        let skip = window_mode != "expanded" && enabled;
+        let _ = window.set_skip_taskbar(skip);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_window_appearance(
+    app: AppHandle,
+    backdrop: String,
+    is_dark: bool,
+    corner_style: String,
+) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        apply_window_backdrop(&window, &backdrop, is_dark, &corner_style);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_theme_icon(
+    app: AppHandle,
+    bg: String,
+    surface: String,
+    accent: String,
+    accent_bright: String,
+    is_light: bool,
+) -> Result<(), String> {
+    let pal = build_icon_palette(&bg, &surface, &accent, &accent_bright, is_light);
+    apply_icon_palette(&app, pal);
+    Ok(())
+}
+
+#[tauri::command]
+fn extract_wallpaper_palette(base_mode: String) -> Result<AdaptivePalette, String> {
+    extract_current_wallpaper_palette(&base_mode)
+}
+
+#[tauri::command]
+fn get_integration_info(app: AppHandle) -> Result<IntegrationInfo, String> {
+    let path = resolve_state_path(&app)?;
+    Ok(detect_integration_info(&path))
+}
+
+#[tauri::command]
+fn sync_obsidian(
+    app: AppHandle,
+    rt: State<'_, RuntimeState>,
+    data: AppStateData,
+) -> Result<SyncResult, String> {
+    let path = resolve_state_path(&app)?;
+    let mut result = sync_obsidian_state(data)?;
+    if let Some(ref updated_state) = result.state {
+        let saved = save_state_to_path(&path, updated_state)?;
+        rt.last_known_mtime
+            .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+        result.state = Some(saved);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn sync_calendar(
+    app: AppHandle,
+    rt: State<'_, RuntimeState>,
+    data: AppStateData,
+) -> Result<SyncResult, String> {
+    let path = resolve_state_path(&app)?;
+    let mut result = sync_calendar_state(data)?;
+    if let Some(ref updated_state) = result.state {
+        let saved = save_state_to_path(&path, updated_state)?;
+        rt.last_known_mtime
+            .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+        result.state = Some(saved);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| format!("Failed to query autostart: {e}"))
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager
+            .enable()
+            .map_err(|e| format!("Failed to enable autostart: {e}"))?;
+    } else {
+        manager
+            .disable()
+            .map_err(|e| format!("Failed to disable autostart: {e}"))?;
+    }
+    manager
+        .is_enabled()
+        .map_err(|e| format!("Failed to verify autostart: {e}"))
+}
+
+#[tauri::command]
+fn hide_window(app: AppHandle, rt: State<'_, RuntimeState>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        rt.window_visible.store(false, Ordering::Relaxed);
+        window
+            .hide()
+            .map_err(|e| format!("Failed to hide window: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn minimize_window(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .minimize()
+            .map_err(|e| format!("Failed to minimize window: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    let rt = app.state::<RuntimeState>();
+    if let Some(window) = app.get_webview_window("main") {
+        let visible = window.is_visible().unwrap_or(false);
+        if visible {
+            rt.window_visible.store(false, Ordering::Relaxed);
+            let _ = window.hide();
+        } else {
+            rt.window_visible.store(true, Ordering::Relaxed);
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            if rt.pending_sync.swap(false, Ordering::Relaxed) {
+                if let Ok(path) = resolve_state_path(app) {
+                    let current = get_file_mtime_ms(&path);
+                    if let Ok(fresh) = load_state_from_path(&path) {
+                        rt.last_known_mtime.store(current, Ordering::Relaxed);
+                        let _ = app.emit("pinlist://state-updated", fresh);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let last_known_mtime = Arc::new(AtomicU64::new(0));
+    let watcher_mtime = Arc::clone(&last_known_mtime);
+    let window_visible = Arc::new(AtomicBool::new(true));
+    let watcher_visible = Arc::clone(&window_visible);
+    let pending_sync = Arc::new(AtomicBool::new(false));
+    let watcher_pending = Arc::clone(&pending_sync);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![]),
+        ))
+        .manage(RuntimeState {
+            close_to_tray: AtomicBool::new(true),
+            hide_taskbar_in_widget: AtomicBool::new(true),
+            window_visible,
+            pending_sync,
+            last_known_mtime,
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+
+            let show_item =
+                MenuItem::with_id(app, "toggle", "Show / Hide Pinlist", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
+                .menu(&menu)
+                .tooltip("Pinlist")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "toggle" => toggle_main_window(app),
+                    "quit" => app.exit(0),
+                    _ => {},
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            tray_builder.build(app)?;
+
+            if let Ok(path) = resolve_state_path(&handle) {
+                if let Ok(mut data) = load_state_from_path(&path) {
+                    ensure_adaptive_palette_if_needed(&path, &mut data);
+                    let rt = app.state::<RuntimeState>();
+                    rt.close_to_tray
+                        .store(data.settings.close_to_tray, Ordering::Relaxed);
+                    rt.hide_taskbar_in_widget
+                        .store(data.settings.hide_taskbar_in_widget, Ordering::Relaxed);
+                    watcher_mtime.store(get_file_mtime_ms(&path), Ordering::Relaxed);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.set_always_on_top(data.settings.always_on_top);
+                    }
+                    apply_window_mode_and_taskbar(
+                        &handle,
+                        &data.settings.window_mode,
+                        data.settings.hide_taskbar_in_widget,
+                    );
+                    apply_settings_visuals(&handle, &data.settings);
+                }
+
+                if let Some(parent_dir) = path.parent().map(|p| p.to_path_buf()) {
+                    let watch_handle = handle.clone();
+                    let watch_path = path.clone();
+                    let watch_mtime = Arc::clone(&watcher_mtime);
+                    let watch_vis = Arc::clone(&watcher_visible);
+                    let watch_pend = Arc::clone(&watcher_pending);
+                    std::thread::spawn(move || {
+                        watch_directory_events(&parent_dir, move || {
+                            let current = get_file_mtime_ms(&watch_path);
+                            let known = watch_mtime.load(Ordering::Relaxed);
+                            if current > 0 && current != known {
+                                if !watch_vis.load(Ordering::Relaxed) {
+                                    watch_pend.store(true, Ordering::Relaxed);
+                                    return;
+                                }
+                                if let Ok(fresh) = load_state_from_path(&watch_path) {
+                                    watch_mtime.store(current, Ordering::Relaxed);
+                                    let _ = watch_handle.emit("pinlist://state-updated", fresh);
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                let rt = window.state::<RuntimeState>();
+                if rt.close_to_tray.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    rt.window_visible.store(false, Ordering::Relaxed);
+                    let _ = window.hide();
+                }
+            }
+            WindowEvent::Focused(false) => {
+                let _ = window.emit("pinlist://window-blur", ());
+            }
+            _ => {},
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_state,
+            save_state,
+            set_always_on_top,
+            set_window_mode,
+            set_hide_taskbar_in_widget,
+            set_window_appearance,
+            set_theme_icon,
+            extract_wallpaper_palette,
+            get_integration_info,
+            sync_obsidian,
+            sync_calendar,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            hide_window,
+            minimize_window,
+            quit_app
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Pinlist");
+}

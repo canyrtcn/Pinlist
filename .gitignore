@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Frontend build
+dist/
+dist-ssr/
+coverage/
+*.tsbuildinfo
+*.local
+
+# Tauri / Rust build artifacts
+src-tauri/target/
+release/
+src-tauri/gen/
+src-tauri/WixTools/
+
+# Installers & bundles
+*.exe
+*.msi
+*.dmg
+*.app
+*.AppImage
+*.deb
+*.rpm
+*.tar.gz
+*.sig
+
+# Environment & OS
+.env
+.env.*
+.DS_Store
+Thumbs.db
