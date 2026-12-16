@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Finish what you started.</strong><br />
-  A lightweight, wallpaper-adaptive Windows desktop pinboard built for the AI era — synced live with your AI coding agents and Obsidian vault.
+  A lightweight Windows desktop task pinboard built so active commitments stay in sight and never get forgotten — synced live with your AI coding agents (MCP) and Obsidian vault.
 </p>
 
 <p align="center">
