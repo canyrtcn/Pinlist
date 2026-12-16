@@ -193,6 +193,8 @@ Download the latest Windows build from **[Releases](../../releases/latest)**:
 - **Installer**: `Pinlist_0.5.2_x64-setup.exe` (NSIS setup wizard — recommended, supports seamless in-app updates and auto-deploys `mcp/pinlist_mcp.py`)
 - **Portable**: `Pinlist-v0.5.2-windows-x64-portable.zip` (contains `Pinlist.exe` + `mcp/pinlist_mcp.py` — extract and run, no installation required)
 
+When connecting AI clients to the portable build, use the persistent `%APPDATA%/dev.pinlist.desktop/mcp/pinlist_mcp.py` path instead of the extracted copy. See the [agent setup guide](docs/AGENT_SETUP.md).
+
 ---
 
 ## Build From Source
