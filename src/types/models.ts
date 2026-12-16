@@ -1,3 +1,5 @@
+export const ALL_LISTS_ID = '__all__';
+
 export type Language = 'tr' | 'en';
 export type ThemeMode =
   | 'ember'

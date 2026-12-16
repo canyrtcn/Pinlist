@@ -38,11 +38,14 @@ def resolve_state_path() -> Path:
     return Path.home() / ".local" / "share" / "dev.pinlist.desktop" / "state.json"
 
 
+ALL_LISTS_ID = "__all__"
+
+
 def default_state() -> dict[str, Any]:
     ts = now_ms()
     return {
         "version": 2,
-        "activeListId": "list-focus",
+        "activeListId": ALL_LISTS_ID,
         "lists": [
             {"id": "list-focus", "name": "Odak", "color": "amber", "createdAt": ts},
             {"id": "list-ai", "name": "AI", "color": "violet", "createdAt": ts + 1},
@@ -385,16 +388,41 @@ def sync_obsidian_vault(state: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "imported": imported, "updated": updated, "exported": exported}
 
 
-def find_or_create_list(state: dict[str, Any], list_name: str | None, list_id: str | None) -> str:
-    lists = state.setdefault("lists", [])
+RESERVED_ALL_NAMES = {"all", "__all__", "tümü", "tumu"}
+
+
+def find_existing_list(state: dict[str, Any], list_name: str | None, list_id: str | None) -> str | None:
+    lists = state.get("lists", [])
     if list_id:
+        if list_id == ALL_LISTS_ID:
+            return None
         for lst in lists:
             if lst.get("id") == list_id:
                 return list_id
+        return None
+    if list_name:
+        cleaned = list_name.strip()
+        for lst in lists:
+            if lst.get("name", "").lower() == cleaned.lower():
+                return lst["id"]
+    return None
+
+
+def find_or_create_list(state: dict[str, Any], list_name: str | None, list_id: str | None) -> str:
+    lists = state.setdefault("lists", [])
+    if list_id:
+        if list_id == ALL_LISTS_ID:
+            raise ValueError(f"'{ALL_LISTS_ID}' is the virtual All-lists view, not a real target list")
+        for lst in lists:
+            if lst.get("id") == list_id:
+                return list_id
+        raise ValueError(f"List id not found: {list_id}")
     target_name = (list_name or state.get("settings", {}).get("integrations", {}).get("aiDefaultListName") or "AI").strip()
     for lst in lists:
         if lst.get("name", "").lower() == target_name.lower():
             return lst["id"]
+    if target_name.lower() in RESERVED_ALL_NAMES:
+        raise ValueError(f"'{target_name}' is reserved for the All-lists view; specify an existing list name or a distinct custom list name")
     new_id = f"list-{uuid.uuid4().hex[:8]}"
     lists.append({"id": new_id, "name": target_name, "color": "violet", "createdAt": now_ms()})
     return new_id
@@ -403,12 +431,18 @@ def find_or_create_list(state: dict[str, Any], list_name: str | None, list_id: s
 TOOLS = [
     {
         "name": "pinlist_get_summary",
-        "description": "Get Pinlist task counts, lists, focus items, and upcoming reminders.",
+        "description": (
+            "Get Pinlist board overview: lists (with active/completed counts), default AI list, "
+            "focus items, and task counts. Call this directly — do not read state.json."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "pinlist_list_tasks",
-        "description": "List tasks from Pinlist with optional filters (list_name, status, source, priority).",
+        "description": (
+            "List tasks or projects from Pinlist with optional filters (list_name, status, source, priority). "
+            "Omit list_name (or pass 'all') to list across every list."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -421,7 +455,11 @@ TOOLS = [
     },
     {
         "name": "pinlist_add_task",
-        "description": "Create a task in Pinlist with optional subtasks, priority, due/reminder timestamps (ms), notes, next_step, and AI source tag.",
+        "description": (
+            "Create a task, project, todo, or reminder card directly in Pinlist (no need to read state.json first). "
+            "Pinlist tracks projects and work items as tasks inside lists (defaults to the configured AI list, "
+            "or pass list_name such as 'Odak' or any custom list name; supports subtasks, notes, next_step, priority, due_at, reminder_at)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -444,12 +482,17 @@ TOOLS = [
     },
     {
         "name": "pinlist_update_task",
-        "description": "Update an existing Pinlist task's progress, notes, next_step, priority, due/reminder, focus flag, or append a progress log entry.",
+        "description": (
+            "Update an existing Pinlist task or project card: title, list (list_name/list_id), progress, "
+            "notes, next_step, priority, due/reminder, focus flag, or append a progress log entry."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
                 "title": {"type": "string"},
+                "list_name": {"type": "string"},
+                "list_id": {"type": "string"},
                 "progress": {"type": "integer", "minimum": 0, "maximum": 100},
                 "completed": {"type": "boolean"},
                 "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]},
@@ -519,9 +562,21 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         active = [t for t in tasks if not t.get("completed")]
         done = [t for t in tasks if t.get("completed")]
         focus = [{"id": t["id"], "title": t["title"], "progress": t.get("progress", 0)} for t in active if t.get("pinnedFocus")]
+        lists_summary = []
+        for l in state.get("lists", []):
+            lid = l["id"]
+            l_active = sum(1 for t in active if t.get("listId") == lid)
+            l_done = sum(1 for t in done if t.get("listId") == lid)
+            lists_summary.append({
+                "id": lid,
+                "name": l["name"],
+                "activeCount": l_active,
+                "completedCount": l_done,
+            })
         return {
             "statePath": str(path),
-            "lists": [{"id": l["id"], "name": l["name"]} for l in state.get("lists", [])],
+            "lists": lists_summary,
+            "aiDefaultListName": integrations.get("aiDefaultListName", "AI"),
             "activeCount": len(active),
             "completedCount": len(done),
             "focusTasks": focus,
@@ -531,7 +586,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "pinlist_list_tasks":
-        list_name = args.get("list_name")
+        list_name = (args.get("list_name") or "").strip()
         status = args.get("status", "active")
         source = args.get("source")
         priority = args.get("priority")
@@ -541,6 +596,8 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 if lst.get("name", "").lower() == list_name.lower():
                     list_id_filter = lst["id"]
                     break
+            if list_id_filter is None and list_name.lower() not in RESERVED_ALL_NAMES:
+                return {"count": 0, "tasks": [], "note": f"No list named '{list_name}'"}
         result = []
         for t in state.get("tasks", []):
             if list_id_filter and t.get("listId") != list_id_filter:
@@ -620,6 +677,12 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not task:
             return {"error": f"Task not found: {tid}"}
         ts = now_ms()
+        if args.get("list_name") or args.get("list_id"):
+            target_lid = find_existing_list(state, args.get("list_name"), args.get("list_id"))
+            if target_lid is None:
+                valid = [l.get("name") for l in state.get("lists", [])]
+                return {"error": f"Target list not found (valid lists: {valid})"}
+            task["listId"] = target_lid
         for k_arg, k_field in [
             ("title", "title"),
             ("priority", "priority"),
@@ -739,18 +802,36 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def send_msg(obj: dict[str, Any]) -> None:
-    print(json.dumps(obj, ensure_ascii=False), flush=True)
+    payload = json.dumps(obj, ensure_ascii=False) + "\n"
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write(payload.encode("utf-8"))
+        buf.flush()
+    else:
+        print(payload, end="", flush=True)
+
+
+def _iter_stdin_lines():
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        for raw_bytes in buf:
+            yield raw_bytes.decode("utf-8", errors="replace")
+        return
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    for line in sys.stdin:
+        yield line
 
 
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"):
-        print("pinlist-mcp 0.5.1")
+        print("pinlist-mcp 0.5.2")
         return
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    for line in sys.stdin:
+    for line in _iter_stdin_lines():
         raw = line.strip()
         if not raw:
             continue
@@ -772,7 +853,7 @@ def main() -> None:
                 "result": {
                     "protocolVersion": proto,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "pinlist-mcp", "version": "0.5.1"},
+                    "serverInfo": {"name": "pinlist-mcp", "version": "0.5.2"},
                 },
             })
         elif method == "notifications/initialized":

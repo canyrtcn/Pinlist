@@ -1110,6 +1110,10 @@ body,
 .color-violet { background: #a78bfa; }
 .color-rose { background: #fb7185; }
 
+.list-dot-all {
+  background: conic-gradient(from 45deg, #f97316 0deg 120deg, #a78bfa 120deg 240deg, #38bdf8 240deg 360deg);
+}
+
 .list-add-trigger {
   display: inline-flex;
   align-items: center;
@@ -1294,6 +1298,32 @@ body,
   color: var(--fg-primary);
   font-size: 13px;
   outline: none;
+}
+
+.composer-list-select {
+  max-width: 108px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.composer-list-select:hover,
+.composer-list-select:focus {
+  border-color: var(--accent-border);
+  color: var(--fg-primary);
+}
+
+.composer-list-select option {
+  background: var(--bg-surface-elevated);
+  color: var(--fg-primary);
 }
 
 .composer-meta-toggle {
@@ -1640,6 +1670,25 @@ body,
   background: var(--bg-surface-elevated);
   color: var(--fg-secondary);
   border: 1px solid var(--border-subtle);
+}
+
+.chip-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.chip-list:hover {
+  border-color: var(--accent-border);
+  color: var(--fg-primary);
+  background: var(--bg-surface-hover);
+}
+
+.detail-field-full {
+  grid-column: 1 / -1;
 }
 
 .chip-source-hermes,

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Copy } from '../i18n/copy';
-import type { ListColor, TaskItem, TaskList } from '../types/models';
+import { ALL_LISTS_ID, type ListColor, type TaskItem, type TaskList } from '../types/models';
 import { CloseIcon, PlusIcon } from './Icons';
 
 const LIST_COLORS: ListColor[] = ['amber', 'emerald', 'sky', 'violet', 'rose'];
@@ -37,9 +37,24 @@ export function ListTabs({
     setCreating(false);
   };
 
+  const totalActiveCount = tasks.filter((t) => !t.completed).length;
+  const isAllActive = activeListId === ALL_LISTS_ID;
+
   return (
     <nav className="list-bar" aria-label="Task Lists">
       <div className="list-tabs-scroll">
+        <div className={`list-pill list-pill-all ${isAllActive ? 'is-active' : ''}`}>
+          <button
+            type="button"
+            className="list-pill-btn"
+            onClick={() => onSelectList(ALL_LISTS_ID)}
+          >
+            <span className="list-dot list-dot-all" />
+            <span>{copy.lists.allListsLabel}</span>
+            <span className="list-pill-count">{totalActiveCount}</span>
+          </button>
+        </div>
+
         {lists.map((list) => {
           const activeCount = tasks.filter((t) => t.listId === list.id && !t.completed).length;
           const isActive = list.id === activeListId;

@@ -33,6 +33,36 @@ extern "system" {
     fn FindNextChangeNotification(h_change_handle: isize) -> i32;
     fn FindCloseChangeNotification(h_change_handle: isize) -> i32;
     fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+    fn CreateMutexW(
+        lp_mutex_attributes: *const std::ffi::c_void,
+        b_initial_owner: i32,
+        lp_name: *const u16,
+    ) -> isize;
+    fn GetLastError() -> u32;
+    fn CloseHandle(h_object: isize) -> i32;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+    fn QueryFullProcessImageNameW(
+        h_process: isize,
+        dw_flags: u32,
+        lp_exe_name: *mut u16,
+        lpdw_size: *mut u32,
+    ) -> i32;
+    fn GetCurrentProcessId() -> u32;
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn EnumWindows(
+        lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+        l_param: isize,
+    ) -> i32;
+    fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+    fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+    fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn IsIconic(hwnd: isize) -> i32;
+    fn BringWindowToTop(hwnd: isize) -> i32;
 }
 
 #[cfg(windows)]
@@ -162,44 +192,149 @@ pub fn apply_window_backdrop(
 ) {
 }
 
+#[cfg(windows)]
+const ERROR_ALREADY_EXISTS: u32 = 183;
+#[cfg(windows)]
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+#[cfg(windows)]
+const SW_SHOW: i32 = 5;
+#[cfg(windows)]
+const SW_RESTORE: i32 = 9;
+
+/// Holds the OS single-instance mutex for the lifetime of the application.
+pub struct SingleInstanceGuard {
+    #[cfg(windows)]
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.handle != 0 && self.handle != INVALID_HANDLE_VALUE {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn focus_existing_pinlist_enum(hwnd: isize, l_param: isize) -> i32 {
+    let current_pid = l_param as u32;
+    let mut title_buf = [0u16; 64];
+    let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+    if title_len <= 0 {
+        return 1;
+    }
+    let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+    if title != "Pinlist" {
+        return 1;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 || pid == current_pid {
+        return 1;
+    }
+    let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if proc_handle == 0 {
+        return 1;
+    }
+    let mut path_buf = [0u16; 512];
+    let mut path_len = path_buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(proc_handle, 0, path_buf.as_mut_ptr(), &mut path_len);
+    let _ = CloseHandle(proc_handle);
+    if ok == 0 || path_len == 0 {
+        return 1;
+    }
+    let exe_path = String::from_utf16_lossy(&path_buf[..path_len as usize]).to_ascii_lowercase();
+    if !exe_path.ends_with("\\pinlist.exe") {
+        return 1;
+    }
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    if IsIconic(hwnd) != 0 {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+    }
+    let _ = BringWindowToTop(hwnd);
+    let _ = SetForegroundWindow(hwnd);
+    0
+}
+
+/// Acquires the single-instance mutex. If another Pinlist instance is already running,
+/// brings its main window to the foreground (even if hidden in tray) and returns `None`.
+#[cfg(windows)]
+pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = std::ffi::OsStr::new("Local\\PinlistDesktopSingleInstance_v1")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+    if handle == 0 {
+        return Some(SingleInstanceGuard { handle: 0 });
+    }
+    let last_err = unsafe { GetLastError() };
+    if last_err == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let my_pid = GetCurrentProcessId();
+            let _ = EnumWindows(focus_existing_pinlist_enum, my_pid as isize);
+            let _ = CloseHandle(handle);
+        }
+        return None;
+    }
+    Some(SingleInstanceGuard { handle })
+}
+
+#[cfg(not(windows))]
+pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
+    Some(SingleInstanceGuard {})
+}
+
 /// Event-driven directory watcher that sleeps inside the OS kernel (0% CPU)
-/// until a file inside `dir` changes, then invokes `on_change`.
+/// until a file inside `dir` changes, then invokes `on_change`. Automatically
+/// re-arms its OS handle if invalidated (e.g. after sleep/wake).
 #[cfg(windows)]
 pub fn watch_directory_events<F>(dir: &Path, mut on_change: F)
 where
     F: FnMut(),
 {
     use std::os::windows::ffi::OsStrExt;
-    let _ = std::fs::create_dir_all(dir);
-    let wide: Vec<u16> = dir
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
     let filter =
         FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
-    let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, filter) };
-    if handle == INVALID_HANDLE_VALUE || handle == 0 {
-        loop {
+    let mut rearmed = false;
+    loop {
+        let _ = std::fs::create_dir_all(dir);
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, filter) };
+        if handle == INVALID_HANDLE_VALUE || handle == 0 {
             std::thread::sleep(std::time::Duration::from_millis(2500));
             on_change();
+            continue;
         }
-    }
-    loop {
-        let status = unsafe { WaitForSingleObject(handle, INFINITE) };
-        if status != WAIT_OBJECT_0 {
-            break;
+        if rearmed {
+            on_change();
         }
-        // Short coalesce window so atomic write + rename completes cleanly
-        std::thread::sleep(std::time::Duration::from_millis(75));
-        on_change();
-        let ok = unsafe { FindNextChangeNotification(handle) };
-        if ok == 0 {
-            break;
+        rearmed = true;
+        loop {
+            let status = unsafe { WaitForSingleObject(handle, INFINITE) };
+            if status != WAIT_OBJECT_0 {
+                break;
+            }
+            // Short coalesce window so atomic write + rename completes cleanly
+            std::thread::sleep(std::time::Duration::from_millis(75));
+            on_change();
+            let ok = unsafe { FindNextChangeNotification(handle) };
+            if ok == 0 {
+                break;
+            }
         }
-    }
-    unsafe {
-        let _ = FindCloseChangeNotification(handle);
+        unsafe {
+            let _ = FindCloseChangeNotification(handle);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 

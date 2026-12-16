@@ -1,17 +1,18 @@
-import type {
-  AdaptiveBase,
-  AdaptivePalette,
-  AppStateData,
-  FilterTab,
-  GlassBackdrop,
-  IntegrationInfo,
-  Language,
-  ReleaseCheckResult,
-  SyncResult,
-  ThemeMode,
-  UpdateInstallResult,
-  WidgetChromeMode,
-  WindowMode,
+import {
+  ALL_LISTS_ID,
+  type AdaptiveBase,
+  type AdaptivePalette,
+  type AppStateData,
+  type FilterTab,
+  type GlassBackdrop,
+  type IntegrationInfo,
+  type Language,
+  type ReleaseCheckResult,
+  type SyncResult,
+  type ThemeMode,
+  type UpdateInstallResult,
+  type WidgetChromeMode,
+  type WindowMode,
 } from '../types/models';
 
 const PREVIEW_STORAGE_KEY = 'pinlist_preview_state_v2';
@@ -86,7 +87,7 @@ export function createDefaultState(): AppStateData {
   const now = Date.now();
   return {
     version: 2,
-    activeListId: 'list-focus',
+    activeListId: ALL_LISTS_ID,
     lists: [
       { id: 'list-focus', name: 'Odak', color: 'amber', createdAt: now - 300000 },
       { id: 'list-ai', name: 'AI', color: 'violet', createdAt: now - 200000 },
@@ -386,7 +387,10 @@ function createPreviewSeed(): AppStateData {
 export function normalizeClientState(raw: Partial<AppStateData>): AppStateData {
   const def = createDefaultState();
   const lists = raw.lists && raw.lists.length > 0 ? raw.lists : def.lists;
-  const activeListId = lists.some((l) => l.id === raw.activeListId) ? (raw.activeListId as string) : lists[0].id;
+  const activeListId =
+    raw.activeListId === ALL_LISTS_ID || lists.some((l) => l.id === raw.activeListId)
+      ? (raw.activeListId as string)
+      : ALL_LISTS_ID;
   const tasks = (raw.tasks ?? []).map((t) => ({
     ...t,
     updatedAt: t.updatedAt ?? t.createdAt ?? Date.now(),
@@ -619,7 +623,7 @@ export async function quitApp(): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '0.5.1';
+  if (!isTauriRuntime()) return '0.5.2';
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<string>('get_app_version');
 }
@@ -633,28 +637,28 @@ export async function checkGithubReleases(githubToken?: string): Promise<Release
   }
   return {
     ok: true,
-    currentVersion: '0.5.1',
+    currentVersion: '0.5.2',
     repo: 'canyrtcn/Pinlist',
-    latestVersion: '0.5.1',
+    latestVersion: '0.5.2',
     updateAvailable: false,
     authMode: 'preview',
-    message: 'Up to date (v0.5.1)',
+    message: 'Up to date (v0.5.2)',
     releases: [
       {
-        tagName: 'v0.5.1',
-        version: '0.5.1',
-        name: 'Pinlist v0.5.1 — AI Agent Installer & Persistent MCP Bridge',
-        body: '- Zero-dependency AI agent installer (scripts/setup.py + scripts/install.ps1)\n- Persistent auto-refreshed %APPDATA%/dev.pinlist.desktop/mcp/pinlist_mcp.py bridge',
-        publishedAt: '2026-12-16T08:00:00Z',
-        htmlUrl: 'https://github.com/canyrtcn/Pinlist/releases/tag/v0.5.1',
+        tagName: 'v0.5.2',
+        version: '0.5.2',
+        name: 'Pinlist v0.5.2 — All Lists View, UTF-8 MCP Fix & Tray Reliability',
+        body: '- Added unified All (Tümü) list view with clickable list badges and task list mover\n- Bulletproof binary UTF-8 stdio MCP server + -X utf8 client args\n- Single-instance focus, tray keep-alive guard, and job-breakaway launch',
+        publishedAt: '2026-12-16T16:30:00Z',
+        htmlUrl: 'https://github.com/canyrtcn/Pinlist/releases/tag/v0.5.2',
         prerelease: false,
         isCurrent: true,
         isNewer: false,
         installerAsset: {
-          id: 102,
-          name: 'Pinlist_0.5.1_x64-setup.exe',
+          id: 103,
+          name: 'Pinlist_0.5.2_x64-setup.exe',
           size: 2621440,
-          downloadUrl: 'https://github.com/canyrtcn/Pinlist/releases/download/v0.5.1/Pinlist_0.5.1_x64-setup.exe',
+          downloadUrl: 'https://github.com/canyrtcn/Pinlist/releases/download/v0.5.2/Pinlist_0.5.2_x64-setup.exe',
           apiUrl: '',
         },
         portableAsset: null,

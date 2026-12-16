@@ -34,24 +34,25 @@ import { TaskDetailsPanel } from './components/TaskDetailsPanel';
 import { TaskItem } from './components/TaskItem';
 import { TitleBar } from './components/TitleBar';
 import { getCopy } from './i18n/copy';
-import type {
-  AccentOverride,
-  AdaptiveBase,
-  AppSettings,
-  AppStateData,
-  FilterTab,
-  GitHubReleaseInfo,
-  GlassBackdrop,
-  IntegrationSettings,
-  ListColor,
-  Priority,
-  Recurrence,
-  ReleaseCheckResult,
-  SubtaskStatus,
-  TaskItem as TaskItemModel,
-  ThemeMode,
-  WidgetModules,
-  WindowMode,
+import {
+  ALL_LISTS_ID,
+  type AccentOverride,
+  type AdaptiveBase,
+  type AppSettings,
+  type AppStateData,
+  type FilterTab,
+  type GitHubReleaseInfo,
+  type GlassBackdrop,
+  type IntegrationSettings,
+  type ListColor,
+  type Priority,
+  type Recurrence,
+  type ReleaseCheckResult,
+  type SubtaskStatus,
+  type TaskItem as TaskItemModel,
+  type ThemeMode,
+  type WidgetModules,
+  type WindowMode,
 } from './types/models';
 import {
   advanceTimestamp,
@@ -138,7 +139,7 @@ export function App() {
   const [subFilter, setSubFilter] = useState<SubFilter>('all');
   const [settingsOpen, setSettingsOpen] = useState(Boolean(overrides.openSettings));
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(overrides.settingsTab ?? 'general');
-  const [appVersion, setAppVersion] = useState<string>('0.5.1');
+  const [appVersion, setAppVersion] = useState<string>('0.5.2');
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
   const [releaseBusy, setReleaseBusy] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
@@ -147,6 +148,7 @@ export function App() {
   const [githubToken, setGithubToken] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [composerListId, setComposerListId] = useState<string>('');
   const [showComposerMeta, setShowComposerMeta] = useState(false);
   const [newPriority, setNewPriority] = useState<Priority>('normal');
   const [newDue, setNewDue] = useState<number | null>(null);
@@ -193,7 +195,9 @@ export function App() {
       };
       setState(merged);
       const firstActive = merged.tasks.find(
-        (t) => t.listId === merged.activeListId && !t.completed
+        (t) =>
+          !t.completed &&
+          (merged.activeListId === ALL_LISTS_ID || t.listId === merged.activeListId)
       );
       if (firstActive) setSelectedTaskId(firstActive.id);
       setHydrated(true);
@@ -391,9 +395,11 @@ export function App() {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
-      void saveAppState(state).finally(() => {
-        setSaveStatus('saved');
-      });
+      void saveAppState(state)
+        .catch(() => {})
+        .finally(() => {
+          setSaveStatus('saved');
+        });
     }, 180);
     return () => {
       if (saveTimerRef.current !== null) {
@@ -452,7 +458,7 @@ export function App() {
           ...s,
           settings: {
             ...s.settings,
-            widgetChromeMode: s.settings.widgetChromeMode === 'manual' ? 'manual' : 'manual',
+            widgetChromeMode: 'manual',
           },
         }));
       }
@@ -463,10 +469,26 @@ export function App() {
 
   const copy = getCopy(state.settings.language);
   const isExpanded = state.settings.windowMode === 'expanded';
+  const isAllListsView = state.activeListId === ALL_LISTS_ID;
+
+  const listById = useMemo(
+    () => new Map(state.lists.map((l) => [l.id, l])),
+    [state.lists]
+  );
+
+  const resolvedComposerListId = useMemo(() => {
+    if (composerListId && state.lists.some((l) => l.id === composerListId)) {
+      return composerListId;
+    }
+    return state.lists[0]?.id ?? 'list-focus';
+  }, [composerListId, state.lists]);
 
   const currentListTasks = useMemo(
-    () => state.tasks.filter((t) => t.listId === state.activeListId),
-    [state.tasks, state.activeListId]
+    () =>
+      isAllListsView
+        ? state.tasks
+        : state.tasks.filter((t) => t.listId === state.activeListId),
+    [state.tasks, state.activeListId, isAllListsView]
   );
 
   const summary = useMemo(() => computeListSummary(currentListTasks), [currentListTasks]);
@@ -500,11 +522,11 @@ export function App() {
 
   const selectedTask = useMemo(() => {
     if (selectedTaskId) {
-      const found = state.tasks.find((t) => t.id === selectedTaskId);
+      const found = currentListTasks.find((t) => t.id === selectedTaskId);
       if (found) return found;
     }
     return visibleTasks[0] ?? null;
-  }, [state.tasks, selectedTaskId, visibleTasks]);
+  }, [currentListTasks, selectedTaskId, visibleTasks]);
 
   const reminderTask = useMemo(
     () => (activeReminderTaskId ? state.tasks.find((t) => t.id === activeReminderTaskId) ?? null : null),
@@ -516,9 +538,10 @@ export function App() {
     const trimmed = newTaskTitle.trim();
     if (!trimmed) return;
     const now = Date.now();
+    const targetListId = isAllListsView ? resolvedComposerListId : state.activeListId;
     const task: TaskItemModel = {
       id: createId('task'),
-      listId: state.activeListId,
+      listId: targetListId,
       title: trimmed,
       completed: false,
       progress: 0,
@@ -777,10 +800,26 @@ export function App() {
     });
   };
 
+  const handleSelectList = useCallback((id: string) => {
+    setState((prev) => ({ ...prev, activeListId: id }));
+    setSelectedTaskId(null);
+  }, []);
+
   const handleClearCompleted = () => {
+    if (state.activeListId === ALL_LISTS_ID) {
+      const doneCount = state.tasks.filter((t) => t.completed).length;
+      if (doneCount === 0) return;
+      if (!window.confirm(`${copy.tabs.clearCompletedAllConfirm} (${doneCount})`)) {
+        return;
+      }
+    }
     setState((prev) => ({
       ...prev,
-      tasks: prev.tasks.filter((t) => !(t.listId === prev.activeListId && t.completed)),
+      tasks: prev.tasks.filter((t) =>
+        prev.activeListId === ALL_LISTS_ID
+          ? !t.completed
+          : !(t.listId === prev.activeListId && t.completed)
+      ),
     }));
   };
 
@@ -1020,8 +1059,9 @@ export function App() {
     }
   };
 
-  const activeListName =
-    state.lists.find((l) => l.id === state.activeListId)?.name ?? copy.appName;
+  const activeListName = isAllListsView
+    ? copy.lists.allListsLabel
+    : (state.lists.find((l) => l.id === state.activeListId)?.name ?? copy.appName);
 
   const chromeCollapsed =
     !isExpanded &&
@@ -1061,6 +1101,7 @@ export function App() {
             showProgressOverview={state.settings.modules.showProgressOverview}
             showAiBadges={state.settings.modules.showAiBadges}
             listPercent={summary.percent}
+            isAllListsView={isAllListsView}
             overdueCount={summary.overdueCount}
             aiCount={summary.aiCount}
             updateAvailable={Boolean(releaseInfo?.updateAvailable)}
@@ -1088,10 +1129,7 @@ export function App() {
             lists={state.lists}
             tasks={state.tasks}
             activeListId={state.activeListId}
-            onSelectList={(id) => {
-              setState((prev) => ({ ...prev, activeListId: id }));
-              setSelectedTaskId(null);
-            }}
+            onSelectList={handleSelectList}
             onCreateList={handleCreateList}
             onDeleteList={handleDeleteList}
           />
@@ -1164,7 +1202,7 @@ export function App() {
                 <div
                   className="focus-banner"
                   onClick={() => {
-                    if (focusTask.listId !== state.activeListId) {
+                    if (!isAllListsView && focusTask.listId !== state.activeListId) {
                       setState((prev) => ({ ...prev, activeListId: focusTask.listId }));
                     }
                     setSelectedTaskId(focusTask.id);
@@ -1195,6 +1233,21 @@ export function App() {
                     value={newTaskTitle}
                     onChange={(e) => setNewTaskTitle(e.target.value)}
                   />
+                  {isAllListsView && state.lists.length > 1 && (
+                    <select
+                      className="composer-list-select"
+                      value={resolvedComposerListId}
+                      onChange={(e) => setComposerListId(e.target.value)}
+                      aria-label={copy.composer.listLabel}
+                      title={copy.composer.listLabel}
+                    >
+                      {state.lists.map((lst) => (
+                        <option key={lst.id} value={lst.id}>
+                          {lst.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {state.settings.modules.showQuickMetaBar && (
                     <button
                       type="button"
@@ -1318,28 +1371,34 @@ export function App() {
                 </p>
               </div>
             ) : (
-              visibleTasks.map((task) => (
-                <TaskItem
-                  key={task.id}
-                  copy={copy}
-                  lang={state.settings.language}
-                  task={task}
-                  showAiBadges={state.settings.modules.showAiBadges}
-                  isExpandedLayout={isExpanded}
-                  isSelected={selectedTask?.id === task.id}
-                  defaultExpanded={false}
-                  onSelectTask={(id) => setSelectedTaskId(id)}
-                  onToggleComplete={handleToggleComplete}
-                  onUpdateProgress={handleUpdateProgress}
-                  onUpdateTask={handleUpdateTask}
-                  onDeleteTask={handleDeleteTask}
-                  onAddSubtask={handleAddSubtask}
-                  onToggleSubtask={handleToggleSubtask}
-                  onCycleSubtaskStatus={handleCycleSubtaskStatus}
-                  onDeleteSubtask={handleDeleteSubtask}
-                  onAddLogEntry={handleAddLogEntry}
-                />
-              ))
+              visibleTasks.map((task) => {
+                const badgeList = isAllListsView ? (listById.get(task.listId) ?? null) : null;
+                return (
+                  <TaskItem
+                    key={task.id}
+                    copy={copy}
+                    lang={state.settings.language}
+                    task={task}
+                    lists={state.lists}
+                    listBadge={badgeList}
+                    onSelectList={handleSelectList}
+                    showAiBadges={state.settings.modules.showAiBadges}
+                    isExpandedLayout={isExpanded}
+                    isSelected={selectedTask?.id === task.id}
+                    defaultExpanded={false}
+                    onSelectTask={(id) => setSelectedTaskId(id)}
+                    onToggleComplete={handleToggleComplete}
+                    onUpdateProgress={handleUpdateProgress}
+                    onUpdateTask={handleUpdateTask}
+                    onDeleteTask={handleDeleteTask}
+                    onAddSubtask={handleAddSubtask}
+                    onToggleSubtask={handleToggleSubtask}
+                    onCycleSubtaskStatus={handleCycleSubtaskStatus}
+                    onDeleteSubtask={handleDeleteSubtask}
+                    onAddLogEntry={handleAddLogEntry}
+                  />
+                );
+              })
             )}
           </main>
         </div>
@@ -1351,6 +1410,7 @@ export function App() {
                 copy={copy}
                 lang={state.settings.language}
                 task={selectedTask}
+                lists={state.lists}
                 onUpdateTask={handleUpdateTask}
                 onAddSubtask={handleAddSubtask}
                 onCycleSubtaskStatus={handleCycleSubtaskStatus}

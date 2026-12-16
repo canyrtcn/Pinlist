@@ -61,7 +61,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $tmp -Client hermes -Verify 
          "name": "pinlist",
          "mcp": True,
          "command": "<resolved_python>",
-         "args": ["-B", "<mcp_script.path>"]
+         "args": ["-X", "utf8", "-B", "<mcp_script.path>"]
        }]
      )
      ```
@@ -79,7 +79,7 @@ python -B scripts/setup.py --install-app --client codex --apply --verify --launc
 ```
 Updates `[mcp_servers.pinlist]` in `~/.codex/config.toml` while preserving extra keys (`enabled`, `env`, timeouts) and validating with `tomllib` on Python 3.11+. Equivalent CLI command:
 ```bash
-codex mcp add pinlist -- <resolved_python> -B <APPDATA>/dev.pinlist.desktop/mcp/pinlist_mcp.py
+codex mcp add pinlist -- <resolved_python> -X utf8 -B <APPDATA>/dev.pinlist.desktop/mcp/pinlist_mcp.py
 ```
 
 ### Claude Code

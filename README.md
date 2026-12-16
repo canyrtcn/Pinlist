@@ -190,8 +190,8 @@ If you are an AI coding agent asked to install Pinlist or manage tasks through i
 
 Download the latest Windows build from **[Releases](../../releases/latest)**:
 
-- **Installer**: `Pinlist_0.5.1_x64-setup.exe` (NSIS setup wizard — recommended, supports seamless in-app updates and auto-deploys `mcp/pinlist_mcp.py`)
-- **Portable**: `Pinlist-v0.5.1-windows-x64-portable.zip` (contains `Pinlist.exe` + `mcp/pinlist_mcp.py` — extract and run, no installation required)
+- **Installer**: `Pinlist_0.5.2_x64-setup.exe` (NSIS setup wizard — recommended, supports seamless in-app updates and auto-deploys `mcp/pinlist_mcp.py`)
+- **Portable**: `Pinlist-v0.5.2-windows-x64-portable.zip` (contains `Pinlist.exe` + `mcp/pinlist_mcp.py` — extract and run, no installation required)
 
 ---
 

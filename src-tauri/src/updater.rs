@@ -11,6 +11,10 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x00000008;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
 
 pub const GITHUB_REPO: &str = "canyrtcn/Pinlist";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -510,7 +514,7 @@ pub fn download_and_schedule_install(
 
     let helper_cmd = base_dir.join("apply_pinlist_update.cmd");
     let script = format!(
-        "@echo off\r\nping 127.0.0.1 -n 4 >NUL\r\nstart \"\" /wait \"{}\" /S\r\nif exist \"{}\" (start \"\" \"{}\") else if exist \"{}\" (start \"\" \"{}\")\r\n",
+        "@echo off\r\nping 127.0.0.1 -n 4 >NUL\r\nstart \"\" /wait \"{}\" /S\r\nif exist \"{}\" (explorer.exe \"{}\") else if exist \"{}\" (explorer.exe \"{}\")\r\n",
         dest_file.display(),
         primary_exe.display(),
         primary_exe.display(),
@@ -520,15 +524,32 @@ pub fn download_and_schedule_install(
     fs::write(&helper_cmd, script.as_bytes())
         .map_err(|e| format!("Failed to write update helper script: {e}"))?;
 
-    let mut cmd = Command::new("cmd.exe");
-    cmd.args(["/C", &helper_cmd.to_string_lossy()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let spawn_helper = |flags: u32| -> std::io::Result<std::process::Child> {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/C", &helper_cmd.to_string_lossy()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(flags);
+        cmd.spawn()
+    };
+
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-    cmd.spawn()
+    {
+        spawn_helper(
+            CREATE_NO_WINDOW
+                | DETACHED_PROCESS
+                | CREATE_NEW_PROCESS_GROUP
+                | CREATE_BREAKAWAY_FROM_JOB,
+        )
+        .or_else(|_| spawn_helper(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP))
         .map_err(|e| format!("Failed to launch update installer: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        spawn_helper(0).map_err(|e| format!("Failed to launch update installer: {e}"))?;
+    }
 
     Ok(UpdateInstallResult {
         ok: true,

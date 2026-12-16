@@ -6,6 +6,7 @@ import type {
   Recurrence,
   SubtaskStatus,
   TaskItem,
+  TaskList,
 } from '../types/models';
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from '../utils/progress';
 import { BellIcon, CheckIcon, PlusIcon, StarIcon, TrashIcon } from './Icons';
@@ -14,6 +15,7 @@ interface TaskDetailsPanelProps {
   copy: Copy;
   lang: Language;
   task: TaskItem;
+  lists?: TaskList[];
   compact?: boolean;
   onUpdateTask: (taskId: string, patch: Partial<TaskItem>) => void;
   onAddSubtask: (taskId: string, title: string) => void;
@@ -44,6 +46,7 @@ export function TaskDetailsPanel({
   copy,
   lang,
   task,
+  lists,
   compact = false,
   onUpdateTask,
   onAddSubtask,
@@ -119,6 +122,23 @@ export function TaskDetailsPanel({
       )}
 
       <div className="detail-grid">
+        {lists && lists.length > 1 && (
+          <label className="detail-field detail-field-full">
+            <span className="detail-label">{copy.composer.listLabel}</span>
+            <select
+              className="detail-select"
+              value={task.listId}
+              onChange={(e) => onUpdateTask(task.id, { listId: e.target.value })}
+            >
+              {lists.map((lst) => (
+                <option key={lst.id} value={lst.id}>
+                  {lst.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
         <label className="detail-field">
           <span className="detail-label">{copy.composer.priorityLabel}</span>
           <select

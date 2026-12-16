@@ -6,6 +6,8 @@ use std::time::UNIX_EPOCH;
 
 use crate::models::AppStateData;
 
+pub const ALL_LISTS_ID: &str = "__all__";
+
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -34,8 +36,10 @@ pub fn normalize_state(mut state: AppStateData) -> AppStateData {
         let defaults = AppStateData::default();
         state.lists = defaults.lists;
     }
-    if !state.lists.iter().any(|l| l.id == state.active_list_id) {
-        state.active_list_id = state.lists[0].id.clone();
+    if state.active_list_id != ALL_LISTS_ID
+        && !state.lists.iter().any(|l| l.id == state.active_list_id)
+    {
+        state.active_list_id = ALL_LISTS_ID.to_string();
     }
     let fallback_list_id = state.lists[0].id.clone();
     for task in &mut state.tasks {
@@ -214,5 +218,13 @@ mod tests {
         assert_eq!(saved.tasks.len(), 2);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("json.bak"));
+    }
+
+    #[test]
+    fn all_lists_view_is_preserved_during_normalize() {
+        let mut state = AppStateData::default();
+        state.active_list_id = ALL_LISTS_ID.to_string();
+        let normalized = normalize_state(state);
+        assert_eq!(normalized.active_list_id, ALL_LISTS_ID);
     }
 }

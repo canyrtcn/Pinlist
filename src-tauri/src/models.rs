@@ -348,7 +348,7 @@ impl Default for AppStateData {
         };
         Self {
             version: default_version(),
-            active_list_id: focus_list.id.clone(),
+            active_list_id: "__all__".to_string(),
             lists: vec![focus_list, ai_list],
             tasks: Vec::new(),
             settings: AppSettings::default(),

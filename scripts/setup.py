@@ -361,7 +361,7 @@ def http_get_bytes(
     insecure_tls: bool = False,
 ) -> bytes:
     headers = {
-        "User-Agent": "Pinlist-Setup/0.5.1",
+        "User-Agent": "Pinlist-Setup/0.5.2",
         "Accept": accept or ("application/vnd.github+json" if "api.github.com" in url else "*/*"),
     }
     if github_token:
@@ -642,6 +642,8 @@ def update_hermes_yaml(path: Path, python_exe: str, mcp_script: str, apply: bool
             f"{sp}pinlist:",
             f"{pp}command: {yaml_quote_if_needed(python_exe)}",
             f"{pp}args:",
+            f"{ap}- -X",
+            f"{ap}- utf8",
             f"{ap}- -B",
             f"{ap}- {yaml_quote_if_needed(mcp_script)}",
         ]
@@ -770,6 +772,8 @@ def update_hermes_yaml(path: Path, python_exe: str, mcp_script: str, apply: bool
                         if not seen_args:
                             new_body.extend([
                                 f"{pp}args:",
+                                f"{ap}- -X",
+                                f"{ap}- utf8",
                                 f"{ap}- -B",
                                 f"{ap}- {yaml_quote_if_needed(mcp_script)}",
                             ])
@@ -789,6 +793,8 @@ def update_hermes_yaml(path: Path, python_exe: str, mcp_script: str, apply: bool
             if not seen_args:
                 prefix_adds.extend([
                     f"{pp}args:",
+                    f"{ap}- -X",
+                    f"{ap}- utf8",
                     f"{ap}- -B",
                     f"{ap}- {yaml_quote_if_needed(mcp_script)}",
                 ])
@@ -885,7 +891,7 @@ def update_codex_toml(path: Path, python_exe: str, mcp_script: str, apply: bool)
             prev_servers = set(str(k) for k in prev_mcp.keys())
 
     cmd_line = f"command = {toml_str(python_exe)}"
-    args_line = f'args = ["-B", {toml_str(mcp_script)}]'
+    args_line = f'args = ["-X", "utf8", "-B", {toml_str(mcp_script)}]'
 
     sec_start: int | None = None
     for idx, line in enumerate(lines):
@@ -1015,13 +1021,13 @@ def update_json_mcp_client(client: str, path: Path, python_exe: str, mcp_script:
 
     desired = {
         "command": python_exe,
-        "args": ["-B", mcp_script],
+        "args": ["-X", "utf8", "-B", mcp_script],
     }
     existing_entry = servers.get("pinlist")
     if isinstance(existing_entry, dict):
         merged = dict(existing_entry)
         merged["command"] = python_exe
-        merged["args"] = ["-B", mcp_script]
+        merged["args"] = ["-X", "utf8", "-B", mcp_script]
         changed = merged != existing_entry
         servers["pinlist"] = merged
         action = "update-in-place" if changed else "noop"
@@ -1083,14 +1089,57 @@ def inspect_client(client: str, hermes_home: str | None = None) -> dict[str, Any
     }
 
 
+def launch_windows_detached(exe_path: Path) -> None:
+    """Launch Pinlist.exe outside the caller's job object so closing a shell/agent never kills it."""
+    # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    full_flags = 0x00000008 | 0x00000200 | 0x01000000
+    fallback_flags = 0x00000008 | 0x00000200
+    try:
+        subprocess.Popen(
+            [str(exe_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=full_flags,
+            close_fds=True,
+        )
+        return
+    except OSError:
+        pass
+    try:
+        subprocess.Popen(
+            ["explorer.exe", str(exe_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=fallback_flags,
+            close_fds=True,
+        )
+        return
+    except OSError:
+        pass
+    subprocess.Popen(
+        [str(exe_path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=fallback_flags,
+        close_fds=True,
+    )
+
+
 def verify_mcp_server(python_exe: str, mcp_script: Path) -> dict[str, Any]:
     if not mcp_script.is_file():
         return {"ok": False, "error": f"MCP script missing: {mcp_script}"}
 
+    utf8_probe = "Kolay Ekonometri Arayüzü — şğüıöç İŞĞÜÖÇ"
     with tempfile.TemporaryDirectory(prefix="pinlist_mcp_verify_") as tmpdir:
+        state_file = Path(tmpdir) / "state.json"
         env = dict(os.environ)
-        env["PINLIST_STATE_PATH"] = str(Path(tmpdir) / "state.json")
-        env["PYTHONUTF8"] = "1"
+        env["PINLIST_STATE_PATH"] = str(state_file)
+        # Deliberately remove PYTHONUTF8/PYTHONIOENCODING to prove pinlist_mcp.py handles UTF-8 natively.
+        env.pop("PYTHONUTF8", None)
+        env.pop("PYTHONIOENCODING", None)
         requests = [
             {
                 "jsonrpc": "2.0",
@@ -1111,15 +1160,24 @@ def verify_mcp_server(python_exe: str, mcp_script: Path) -> dict[str, Any]:
                 "method": "tools/call",
                 "params": {"name": "pinlist_get_summary", "arguments": {}},
             },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "pinlist_add_task",
+                    "arguments": {"title": utf8_probe, "list_name": "AI", "source": "hermes"},
+                },
+            },
         ]
-        payload = "\n".join(json.dumps(r) for r in requests) + "\n"
+        payload = ("\n".join(json.dumps(r, ensure_ascii=False) for r in requests) + "\n").encode("utf-8")
         try:
+            # Run WITHOUT -X utf8 and without PYTHONUTF8 so verification proves pinlist_mcp.py's
+            # binary UTF-8 stdio path works even on legacy client configs.
             proc = subprocess.run(
                 [python_exe, "-B", str(mcp_script)],
                 input=payload,
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
                 env=env,
                 timeout=20,
                 check=False,
@@ -1130,11 +1188,11 @@ def verify_mcp_server(python_exe: str, mcp_script: Path) -> dict[str, Any]:
         if proc.returncode != 0:
             return {
                 "ok": False,
-                "error": f"Server exited with {proc.returncode}: {proc.stderr.strip()}",
+                "error": f"Server exited with {proc.returncode}: {proc.stderr.decode('utf-8', errors='replace').strip()}",
             }
 
         responses: dict[int, dict[str, Any]] = {}
-        for line in proc.stdout.splitlines():
+        for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
             line = line.strip()
             if not line:
                 continue
@@ -1152,12 +1210,24 @@ def verify_mcp_server(python_exe: str, mcp_script: Path) -> dict[str, Any]:
         missing_tools = [t for t in EXPECTED_MCP_TOOLS if t not in tools]
         call_res = (responses.get(4) or {}).get("result", {})
         summary_ok = bool(call_res.get("content")) and not call_res.get("isError")
+        add_res = (responses.get(5) or {}).get("result", {})
+        add_text = ((add_res.get("content") or [{}])[0] or {}).get("text", "")
+        disk_ok = False
+        if state_file.is_file():
+            try:
+                saved_data = json.loads(state_file.read_text(encoding="utf-8"))
+                saved_titles = [t.get("title") for t in saved_data.get("tasks", [])]
+                disk_ok = utf8_probe in saved_titles
+            except Exception:
+                disk_ok = False
+        utf8_ok = (utf8_probe in add_text) and disk_ok
 
         ok = (
             server_info.get("name") == "pinlist-mcp"
             and ping_ok
             and not missing_tools
             and summary_ok
+            and utf8_ok
         )
         return {
             "ok": ok,
@@ -1167,6 +1237,7 @@ def verify_mcp_server(python_exe: str, mcp_script: Path) -> dict[str, Any]:
             "missing_tools": missing_tools,
             "ping_ok": ping_ok,
             "summary_call_ok": summary_ok,
+            "utf8_roundtrip_ok": utf8_ok,
             "python": python_exe,
             "script": norm_posix(mcp_script),
         }
@@ -1203,7 +1274,7 @@ def install_windows_app(
         )
         if up_to_date:
             if apply and launch:
-                subprocess.Popen([str(existing_exe)], creationflags=0x00000008)
+                launch_windows_detached(existing_exe)
             return {
                 "action": "already-installed",
                 "installed_version": existing_ver_str,
@@ -1235,7 +1306,7 @@ def install_windows_app(
                 zf.extractall(dest_dir)
         exe_path = next(dest_dir.rglob("Pinlist.exe"), dest_dir / "Pinlist.exe")
         if launch and exe_path.is_file():
-            subprocess.Popen([str(exe_path)], creationflags=0x00000008)
+            launch_windows_detached(exe_path)
         return {
             "action": "installed-portable",
             "tag": tag,
@@ -1269,7 +1340,7 @@ def install_windows_app(
     installed_exe = find_installed_app()
     should_launch = bool((launch or was_running) and installed_exe and installed_exe.is_file())
     if should_launch and installed_exe:
-        subprocess.Popen([str(installed_exe)], creationflags=0x00000008)
+        launch_windows_detached(installed_exe)
     return {
         "action": "upgraded-nsis" if existing_exe else "installed-nsis",
         "previous_version": existing_ver_str,
@@ -1314,6 +1385,8 @@ def render_mcp_snippet(client: str, python_exe: str, mcp_script: str) -> str:
             "  pinlist:\n"
             f"    command: {yaml_quote_if_needed(python_exe)}\n"
             "    args:\n"
+            "      - -X\n"
+            "      - utf8\n"
             "      - -B\n"
             f"      - {yaml_quote_if_needed(mcp_script)}\n"
             "    enabled: true"
@@ -1322,14 +1395,14 @@ def render_mcp_snippet(client: str, python_exe: str, mcp_script: str) -> str:
         return (
             "[mcp_servers.pinlist]\n"
             f"command = {toml_str(python_exe)}\n"
-            f'args = ["-B", {toml_str(mcp_script)}]'
+            f'args = ["-X", "utf8", "-B", {toml_str(mcp_script)}]'
         )
     return json.dumps(
         {
             "mcpServers": {
                 "pinlist": {
                     "command": python_exe,
-                    "args": ["-B", mcp_script],
+                    "args": ["-X", "utf8", "-B", mcp_script],
                 }
             }
         },
@@ -1492,7 +1565,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--install-app", action="store_true", help="Download and install/upgrade the latest Pinlist Windows release.")
     parser.add_argument("--force-install", action="store_true", help="Re-download and install even if Pinlist.exe is already up to date.")
     parser.add_argument("--portable-dir", help="Extract portable Pinlist zip into this directory instead of running the NSIS installer.")
-    parser.add_argument("--release-tag", help="Specific GitHub release tag (e.g. v0.5.1). Defaults to latest.")
+    parser.add_argument("--release-tag", help="Specific GitHub release tag (e.g. v0.5.2). Defaults to latest.")
     parser.add_argument("--launch", action="store_true", help="Launch Pinlist.exe after installation.")
     parser.add_argument(
         "--client",

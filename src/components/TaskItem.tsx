@@ -1,6 +1,6 @@
 import { memo, useRef, useState } from 'react';
 import type { Copy } from '../i18n/copy';
-import type { Language, TaskItem as TaskItemModel } from '../types/models';
+import type { Language, ListColor, TaskItem as TaskItemModel, TaskList } from '../types/models';
 import { computeTaskProgress, formatDueBadge } from '../utils/progress';
 import {
   BellIcon,
@@ -19,6 +19,9 @@ interface TaskItemProps {
   copy: Copy;
   lang: Language;
   task: TaskItemModel;
+  lists?: TaskList[];
+  listBadge?: { id: string; name: string; color: ListColor } | null;
+  onSelectList?: (listId: string) => void;
   showAiBadges: boolean;
   isExpandedLayout: boolean;
   isSelected: boolean;
@@ -58,6 +61,9 @@ export const TaskItem = memo(function TaskItem({
   copy,
   lang,
   task,
+  lists,
+  listBadge = null,
+  onSelectList,
   showAiBadges,
   isExpandedLayout,
   isSelected,
@@ -100,6 +106,7 @@ export const TaskItem = memo(function TaskItem({
   };
 
   const showMetaRow =
+    listBadge !== null ||
     (showAiBadges && task.source !== 'user') ||
     task.priority !== 'normal' ||
     dueBadge !== null ||
@@ -167,6 +174,20 @@ export const TaskItem = memo(function TaskItem({
 
       {showMetaRow && (
         <div className="task-meta-row">
+          {listBadge && (
+            <button
+              type="button"
+              className="meta-chip chip-list"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectList?.(listBadge.id);
+              }}
+              title={listBadge.name}
+            >
+              <span className={`list-dot color-${listBadge.color}`} />
+              <span>{listBadge.name}</span>
+            </button>
+          )}
           {showAiBadges && task.source !== 'user' && (
             <span className={`meta-chip chip-source-${task.source.toLowerCase()}`}>
               <SparklesIcon size={10} />
@@ -251,6 +272,7 @@ export const TaskItem = memo(function TaskItem({
           copy={copy}
           lang={lang}
           task={task}
+          lists={lists}
           compact
           onUpdateTask={onUpdateTask}
           onAddSubtask={onAddSubtask}

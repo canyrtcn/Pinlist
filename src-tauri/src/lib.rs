@@ -6,12 +6,16 @@ mod updater;
 mod wallpaper;
 mod win_native;
 
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, RunEvent, Size, State, WebviewWindow, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use crate::icon_gen::{build_icon_palette, preset_palette, render_theme_icon_rgba, IconPalette};
@@ -29,16 +33,58 @@ use crate::updater::{
     open_https_url, ReleaseCheckResult, UpdateInstallResult, CURRENT_VERSION,
 };
 use crate::wallpaper::extract_current_wallpaper_palette;
-use crate::win_native::{apply_window_backdrop, watch_directory_events};
+use crate::win_native::{
+    acquire_single_instance_or_focus, apply_window_backdrop, watch_directory_events,
+};
 
 const MAIN_TRAY_ID: &str = "main-tray";
+const MAX_LOG_BYTES: u64 = 128 * 1024;
 
 struct RuntimeState {
     close_to_tray: AtomicBool,
     hide_taskbar_in_widget: AtomicBool,
+    window_mode_expanded: AtomicBool,
+    explicit_quit: AtomicBool,
     window_visible: Arc<AtomicBool>,
     pending_sync: Arc<AtomicBool>,
     last_known_mtime: Arc<AtomicU64>,
+}
+
+fn fallback_log_path() -> Option<PathBuf> {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return Some(PathBuf::from(appdata).join("dev.pinlist.desktop").join("pinlist.log"));
+    }
+    None
+}
+
+fn append_lifecycle_log(path: &std::path::Path, msg: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_LOG_BYTES {
+            let _ = std::fs::write(path, b"");
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "[{ts}] pid={} {msg}", std::process::id());
+    }
+}
+
+fn log_app_event(app: &AppHandle, msg: &str) {
+    let path = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join("pinlist.log"))
+        .or_else(fallback_log_path);
+    if let Some(p) = path {
+        append_lifecycle_log(&p, msg);
+    }
 }
 
 fn resolve_state_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
@@ -61,9 +107,52 @@ fn is_light_theme(settings: &AppSettings) -> bool {
     }
 }
 
+fn ensure_window_on_screen(window: &WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Ok(monitors) = window.available_monitors() else {
+        return;
+    };
+    if monitors.is_empty() {
+        return;
+    }
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let cx = pos.x + (size.width as i32) / 2;
+    let cy = pos.y + (size.height as i32) / 2;
+    let on_any = monitors.iter().any(|m| {
+        let mp = m.position();
+        let ms = m.size();
+        cx >= mp.x
+            && cx <= mp.x + ms.width as i32
+            && cy >= mp.y
+            && cy <= mp.y + ms.height as i32
+    });
+    if !on_any {
+        if let Some(primary) = window.primary_monitor().ok().flatten().or_else(|| monitors.into_iter().next()) {
+            let mp = primary.position();
+            let ms = primary.size();
+            let target_x = mp.x + (ms.width as i32 - size.width as i32 - 32).max(24);
+            let target_y = mp.y + 40;
+            let _ = window.set_position(Position::Physical(PhysicalPosition {
+                x: target_x,
+                y: target_y,
+            }));
+        }
+    }
+}
+
 fn apply_window_mode_and_taskbar(app: &AppHandle, mode: &str, hide_taskbar_in_widget: bool) {
+    let is_expanded = mode == "expanded";
+    app.state::<RuntimeState>()
+        .window_mode_expanded
+        .store(is_expanded, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {
-        let is_expanded = mode == "expanded";
         let (w, h) = if is_expanded {
             (860.0, 700.0)
         } else {
@@ -74,6 +163,7 @@ fn apply_window_mode_and_taskbar(app: &AppHandle, mode: &str, hide_taskbar_in_wi
             height: h,
         }));
         let _ = window.set_skip_taskbar(!is_expanded && hide_taskbar_in_widget);
+        ensure_window_on_screen(&window);
     }
 }
 
@@ -315,7 +405,13 @@ fn hide_window(app: AppHandle, rt: State<'_, RuntimeState>) -> Result<(), String
 }
 
 #[tauri::command]
-fn minimize_window(app: AppHandle) -> Result<(), String> {
+fn minimize_window(app: AppHandle, rt: State<'_, RuntimeState>) -> Result<(), String> {
+    let is_expanded = rt.window_mode_expanded.load(Ordering::Relaxed);
+    let skip_tb = !is_expanded && rt.hide_taskbar_in_widget.load(Ordering::Relaxed);
+    if skip_tb && rt.close_to_tray.load(Ordering::Relaxed) {
+        hide_main_window(&app);
+        return Ok(());
+    }
     if let Some(window) = app.get_webview_window("main") {
         window
             .minimize()
@@ -352,6 +448,10 @@ async fn install_github_release(
     .map_err(|e| format!("Installer download task failed: {e}"))??;
 
     // Exit cleanly right after returning so the NSIS installer can overwrite pinlist.exe and relaunch
+    app.state::<RuntimeState>()
+        .explicit_quit
+        .store(true, Ordering::SeqCst);
+    log_app_event(&app, "updater scheduled exit");
     let exit_handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(450));
@@ -367,37 +467,72 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn quit_app(app: AppHandle) {
+fn quit_app(app: AppHandle, rt: State<'_, RuntimeState>) {
+    rt.explicit_quit.store(true, Ordering::SeqCst);
+    log_app_event(&app, "explicit quit command");
     app.exit(0);
 }
 
-fn toggle_main_window(app: &AppHandle) {
+fn flush_pending_sync(app: &AppHandle) {
+    let rt = app.state::<RuntimeState>();
+    if rt.pending_sync.swap(false, Ordering::Relaxed) {
+        if let Ok(path) = resolve_state_path(app) {
+            let current = get_file_mtime_ms(&path);
+            if let Ok(fresh) = load_state_from_path(&path) {
+                rt.last_known_mtime.store(current, Ordering::Relaxed);
+                let _ = app.emit("pinlist://state-updated", fresh);
+            }
+        }
+    }
+}
+
+fn show_main_window(app: &AppHandle) {
     let rt = app.state::<RuntimeState>();
     if let Some(window) = app.get_webview_window("main") {
+        rt.window_visible.store(true, Ordering::Relaxed);
+        let _ = window.show();
+        let _ = window.unminimize();
+        ensure_window_on_screen(&window);
+        let _ = window.set_focus();
+        flush_pending_sync(app);
+    }
+}
+
+fn hide_main_window(app: &AppHandle) {
+    let rt = app.state::<RuntimeState>();
+    if let Some(window) = app.get_webview_window("main") {
+        rt.window_visible.store(false, Ordering::Relaxed);
+        let _ = window.hide();
+    }
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
         let visible = window.is_visible().unwrap_or(false);
-        if visible {
-            rt.window_visible.store(false, Ordering::Relaxed);
-            let _ = window.hide();
+        let minimized = window.is_minimized().unwrap_or(false);
+        if !visible || minimized {
+            show_main_window(app);
         } else {
-            rt.window_visible.store(true, Ordering::Relaxed);
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            if rt.pending_sync.swap(false, Ordering::Relaxed) {
-                if let Ok(path) = resolve_state_path(app) {
-                    let current = get_file_mtime_ms(&path);
-                    if let Ok(fresh) = load_state_from_path(&path) {
-                        rt.last_known_mtime.store(current, Ordering::Relaxed);
-                        let _ = app.emit("pinlist://state-updated", fresh);
-                    }
-                }
-            }
+            hide_main_window(app);
         }
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _single_instance = match acquire_single_instance_or_focus() {
+        Some(guard) => guard,
+        None => return,
+    };
+
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(path) = fallback_log_path() {
+            append_lifecycle_log(&path, &format!("PANIC: {info}"));
+        }
+        prev_hook(info);
+    }));
+
     let last_known_mtime = Arc::new(AtomicU64::new(0));
     let watcher_mtime = Arc::clone(&last_known_mtime);
     let window_visible = Arc::new(AtomicBool::new(true));
@@ -405,7 +540,7 @@ pub fn run() {
     let pending_sync = Arc::new(AtomicBool::new(false));
     let watcher_pending = Arc::clone(&pending_sync);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![]),
@@ -413,25 +548,37 @@ pub fn run() {
         .manage(RuntimeState {
             close_to_tray: AtomicBool::new(true),
             hide_taskbar_in_widget: AtomicBool::new(true),
+            window_mode_expanded: AtomicBool::new(false),
+            explicit_quit: AtomicBool::new(false),
             window_visible,
             pending_sync,
             last_known_mtime,
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            log_app_event(&handle, &format!("startup v{CURRENT_VERSION}"));
 
             let show_item =
-                MenuItem::with_id(app, "toggle", "Show / Hide Pinlist", true, None::<&str>)?;
+                MenuItem::with_id(app, "show", "Show Pinlist", true, None::<&str>)?;
+            let hide_item =
+                MenuItem::with_id(app, "hide", "Hide to Tray", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .menu(&menu)
                 .tooltip("Pinlist")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "toggle" => toggle_main_window(app),
-                    "quit" => app.exit(0),
+                    "show" => show_main_window(app),
+                    "hide" => hide_main_window(app),
+                    "quit" => {
+                        app.state::<RuntimeState>()
+                            .explicit_quit
+                            .store(true, Ordering::SeqCst);
+                        log_app_event(app, "tray menu quit");
+                        app.exit(0);
+                    }
                     _ => {},
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -502,11 +649,20 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 let rt = window.state::<RuntimeState>();
-                if rt.close_to_tray.load(Ordering::Relaxed) {
+                if rt.close_to_tray.load(Ordering::Relaxed)
+                    && !rt.explicit_quit.load(Ordering::SeqCst)
+                {
                     api.prevent_close();
                     rt.window_visible.store(false, Ordering::Relaxed);
                     let _ = window.hide();
+                } else {
+                    rt.explicit_quit.store(true, Ordering::SeqCst);
                 }
+            }
+            WindowEvent::Focused(true) => {
+                let rt = window.state::<RuntimeState>();
+                rt.window_visible.store(true, Ordering::Relaxed);
+                flush_pending_sync(window.app_handle());
             }
             WindowEvent::Focused(false) => {
                 let _ = window.emit("pinlist://window-blur", ());
@@ -535,6 +691,30 @@ pub fn run() {
             minimize_window,
             quit_app
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Pinlist");
+        .build(tauri::generate_context!())
+        .expect("error while building Pinlist");
+
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
+            let rt = app_handle.state::<RuntimeState>();
+            let has_main_window = app_handle.get_webview_window("main").is_some();
+            if code.is_none()
+                && has_main_window
+                && !rt.explicit_quit.load(Ordering::SeqCst)
+                && rt.close_to_tray.load(Ordering::Relaxed)
+            {
+                api.prevent_exit();
+                log_app_event(app_handle, "prevented unexpected exit_requested (tray keep-alive)");
+            } else {
+                log_app_event(
+                    app_handle,
+                    &format!("exit_requested allowed code={code:?} has_main_window={has_main_window}"),
+                );
+            }
+        }
+        RunEvent::Exit => {
+            log_app_event(app_handle, "process exit");
+        }
+        _ => {},
+    });
 }

@@ -24,6 +24,7 @@ interface TitleBarProps {
   showProgressOverview: boolean;
   showAiBadges: boolean;
   listPercent: number;
+  isAllListsView?: boolean;
   overdueCount: number;
   aiCount: number;
   updateAvailable?: boolean;
@@ -45,6 +46,7 @@ export const TitleBar = memo(function TitleBar({
   showProgressOverview,
   showAiBadges,
   listPercent,
+  isAllListsView = false,
   overdueCount,
   aiCount,
   updateAvailable = false,
@@ -73,7 +75,7 @@ export const TitleBar = memo(function TitleBar({
         {showProgressOverview && (
           <span
             className="overall-pill"
-            title={copy.header.listProgressTooltip}
+            title={isAllListsView ? copy.header.allProgressTooltip : copy.header.listProgressTooltip}
           >
             <span className="overall-pill-dot" />
             <span>{listPercent}%</span>
