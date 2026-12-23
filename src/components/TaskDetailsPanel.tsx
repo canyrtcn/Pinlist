@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Copy } from '../i18n/copy';
 import type {
   Language,
@@ -9,7 +9,7 @@ import type {
   TaskList,
 } from '../types/models';
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from '../utils/progress';
-import { BellIcon, CheckIcon, PlusIcon, StarIcon, TrashIcon } from './Icons';
+import { BellIcon, CheckIcon, EyeIcon, EyeOffIcon, PlusIcon, StarIcon, TrashIcon } from './Icons';
 
 interface TaskDetailsPanelProps {
   copy: Copy;
@@ -18,6 +18,7 @@ interface TaskDetailsPanelProps {
   lists?: TaskList[];
   compact?: boolean;
   onUpdateTask: (taskId: string, patch: Partial<TaskItem>) => void;
+  onToggleHidden?: (taskId: string) => void;
   onAddSubtask: (taskId: string, title: string) => void;
   onCycleSubtaskStatus: (taskId: string, subtaskId: string) => void;
   onToggleSubtask: (taskId: string, subtaskId: string) => void;
@@ -49,6 +50,7 @@ export function TaskDetailsPanel({
   lists,
   compact = false,
   onUpdateTask,
+  onToggleHidden,
   onAddSubtask,
   onCycleSubtaskStatus,
   onToggleSubtask,
@@ -58,6 +60,11 @@ export function TaskDetailsPanel({
 }: TaskDetailsPanelProps) {
   const [subTitle, setSubTitle] = useState('');
   const [logText, setLogText] = useState('');
+
+  useEffect(() => {
+    setSubTitle('');
+    setLogText('');
+  }, [task.id]);
 
   const handleAddSub = (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,6 +106,17 @@ export function TaskDetailsPanel({
             onChange={(e) => onUpdateTask(task.id, { title: e.target.value })}
           />
           <div className="inspector-header-actions">
+            {onToggleHidden && (!task.completed || task.hidden) && (
+              <button
+                type="button"
+                className={`icon-btn ${task.hidden ? 'is-pinned' : ''}`}
+                onClick={() => onToggleHidden(task.id)}
+                title={task.hidden ? copy.task.unhideTask : copy.task.hideTask}
+                aria-label={task.hidden ? copy.task.unhideTask : copy.task.hideTask}
+              >
+                {task.hidden ? <EyeIcon size={14} /> : <EyeOffIcon size={14} />}
+              </button>
+            )}
             <button
               type="button"
               className={`icon-btn ${task.pinnedFocus ? 'is-starred' : ''}`}
@@ -118,6 +136,18 @@ export function TaskDetailsPanel({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {compact && (
+        <div className="detail-section">
+          <span className="detail-label">{copy.task.titleLabel}</span>
+          <input
+            type="text"
+            className="detail-input"
+            value={task.title}
+            onChange={(e) => onUpdateTask(task.id, { title: e.target.value })}
+          />
         </div>
       )}
 
@@ -240,7 +270,7 @@ export function TaskDetailsPanel({
 
       <div className="detail-section">
         <span className="detail-label">
-          {copy.task.detailsToggle} ({task.subtasks.filter((s) => s.completed).length}/{task.subtasks.length})
+          {copy.task.subtasksSectionLabel} ({task.subtasks.filter((s) => s.completed).length}/{task.subtasks.length})
         </span>
         {task.subtasks.length > 0 && (
           <div className="subtask-list">

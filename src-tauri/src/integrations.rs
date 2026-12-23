@@ -4,12 +4,18 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 use crate::models::{AppStateData, ProgressEntry, Subtask, TaskItem, TaskList};
+use crate::win_native::replace_file_atomic;
+
+static OBSIDIAN_EXPORT_LOCK: Mutex<()> = Mutex::new(());
+static OBSIDIAN_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -206,18 +212,45 @@ pub fn export_obsidian_board(state: &AppStateData) -> Result<usize, String> {
         md.push('\n');
     }
 
-    let tmp_file = vault_dir.join(format!(".pinlist-sync-{}.tmp", std::process::id()));
+    let md = format!("{}\n", md.trim_end());
+
+    let _lock = OBSIDIAN_EXPORT_LOCK
+        .lock()
+        .map_err(|_| "Failed to acquire Obsidian export lock".to_string())?;
+
+    // Skip touching Pinlist.md when board content is unchanged (avoids Obsidian file-watcher churn).
+    if let Ok(existing) = fs::read_to_string(&sync_file) {
+        let existing_body = existing
+            .find("## For future agent")
+            .map(|idx| normalize_lf(&existing[idx..]).trim_end().to_string())
+            .unwrap_or_default();
+        let next_body = md
+            .find("## For future agent")
+            .map(|idx| normalize_lf(&md[idx..]).trim_end().to_string())
+            .unwrap_or_default();
+        if !existing_body.is_empty() && existing_body == next_body {
+            return Ok(exported);
+        }
+    }
+
+    let seq = OBSIDIAN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_file = vault_dir.join(format!(".pinlist-sync-{}-{seq}.tmp", std::process::id()));
     fs::write(&tmp_file, md.as_bytes())
         .map_err(|e| format!("Failed to write temp {}: {e}", tmp_file.display()))?;
-    #[cfg(windows)]
-    if sync_file.exists() {
-        let _ = fs::remove_file(&sync_file);
-    }
-    fs::rename(&tmp_file, &sync_file).map_err(|e| {
+    replace_file_atomic(&tmp_file, &sync_file).map_err(|e| {
         let _ = fs::remove_file(&tmp_file);
         format!("Failed to commit {}: {e}", sync_file.display())
     })?;
     Ok(exported)
+}
+
+fn next_top_sort_order(tasks: &[TaskItem]) -> Option<i64> {
+    tasks
+        .iter()
+        .filter(|t| !t.completed)
+        .filter_map(|t| t.sort_order)
+        .min()
+        .map(|min_ord| min_ord - 1000)
 }
 
 pub fn sync_obsidian_state(mut state: AppStateData) -> Result<SyncResult, String> {
@@ -317,6 +350,7 @@ pub fn sync_obsidian_state(mut state: AppStateData) -> Result<SyncResult, String
 
                     let list_id = find_or_create_list(&mut state, &current_list_name, "violet");
                     let new_id = format!("task-obs-{}-{}", now % 1000000, imported);
+                    let top_ord = if checked { None } else { next_top_sort_order(&state.tasks) };
                     state.tasks.insert(
                         0,
                         TaskItem {
@@ -340,6 +374,8 @@ pub fn sync_obsidian_state(mut state: AppStateData) -> Result<SyncResult, String
                             source_meta: Some("Pinlist.md".into()),
                             calendar_event_id: None,
                             pinned_focus: false,
+                            hidden: false,
+                            sort_order: top_ord,
                             progress_log: vec![ProgressEntry {
                                 id: format!("log-obs-{}", imported),
                                 timestamp: now,
@@ -412,6 +448,7 @@ pub fn sync_obsidian_state(mut state: AppStateData) -> Result<SyncResult, String
             }
             let list_id = find_or_create_list(&mut state, "Obsidian", "violet");
             let new_id = format!("task-obs-{}-{}", now % 1000000, imported);
+            let top_ord = if checked { None } else { next_top_sort_order(&state.tasks) };
             state.tasks.insert(
                 0,
                 TaskItem {
@@ -435,6 +472,8 @@ pub fn sync_obsidian_state(mut state: AppStateData) -> Result<SyncResult, String
                     source_meta: Some(rel_path.clone()),
                     calendar_event_id: None,
                     pinned_focus: false,
+                    hidden: false,
+                    sort_order: top_ord,
                     progress_log: vec![ProgressEntry {
                         id: format!("log-obs-{}", imported),
                         timestamp: now,
@@ -461,7 +500,7 @@ pub fn sync_obsidian_state(mut state: AppStateData) -> Result<SyncResult, String
 
 fn parse_rfc3339_to_ms(input: &str) -> Option<i64> {
     let s = input.trim();
-    if s.len() < 10 {
+    if !s.is_ascii() || s.len() < 10 {
         return None;
     }
     let year: i64 = s[0..4].parse().ok()?;
@@ -475,9 +514,13 @@ fn parse_rfc3339_to_ms(input: &str) -> Option<i64> {
         let tz = if let Some(pos) = rest.find(['+', '-']) {
             let sign = if rest.as_bytes()[pos] == b'+' { 1 } else { -1 };
             let tzs = &rest[pos + 1..];
-            if tzs.len() >= 5 {
+            if tzs.len() >= 5 && tzs.as_bytes()[2] == b':' {
                 let th: i64 = tzs[0..2].parse().unwrap_or(0);
                 let tm: i64 = tzs[3..5].parse().unwrap_or(0);
+                sign * (th * 3600 + tm * 60)
+            } else if tzs.len() >= 4 {
+                let th: i64 = tzs[0..2].parse().unwrap_or(0);
+                let tm: i64 = tzs[2..4].parse().unwrap_or(0);
                 sign * (th * 3600 + tm * 60)
             } else {
                 0
@@ -572,6 +615,7 @@ fn upsert_calendar_event(
         if existing.due_at != due_ms {
             existing.due_at = due_ms;
             existing.reminder_at = reminder_ms;
+            existing.reminder_fired = false;
             changed = true;
         }
         if !notes.is_empty() && existing.notes != notes {
@@ -585,6 +629,7 @@ fn upsert_calendar_event(
         return (0, 0);
     }
 
+    let top_ord = next_top_sort_order(&state.tasks);
     state.tasks.insert(
         0,
         TaskItem {
@@ -608,6 +653,8 @@ fn upsert_calendar_event(
             source_meta: Some(source_label.to_string()),
             calendar_event_id: Some(event_id.to_string()),
             pinned_focus: false,
+            hidden: false,
+            sort_order: top_ord,
             progress_log: vec![],
         },
     );
@@ -642,10 +689,9 @@ fn refresh_google_access_token(token_path: &Path) -> Result<String, String> {
         .to_string();
 
     if !refresh_token.is_empty() && !client_id.is_empty() && !client_secret.is_empty() {
-        let body = format!(
-            "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
-            client_id, client_secret, refresh_token
-        );
+        let cid_arg = format!("client_id={client_id}");
+        let sec_arg = format!("client_secret={client_secret}");
+        let tok_arg = format!("refresh_token={refresh_token}");
         if let Ok(resp) = run_hidden_command(
             "curl.exe",
             &[
@@ -653,10 +699,14 @@ fn refresh_google_access_token(token_path: &Path) -> Result<String, String> {
                 "-k",
                 "-X",
                 "POST",
-                "-H",
-                "Content-Type: application/x-www-form-urlencoded",
-                "-d",
-                &body,
+                "--data-urlencode",
+                &cid_arg,
+                "--data-urlencode",
+                &sec_arg,
+                "--data-urlencode",
+                &tok_arg,
+                "--data-urlencode",
+                "grant_type=refresh_token",
                 &token_uri,
             ],
         ) {
@@ -893,15 +943,13 @@ pub fn ensure_embedded_mcp_script(state_path: &Path) -> Option<PathBuf> {
         let tmp = mcp_dir.join(format!("pinlist_mcp.{}.tmp", std::process::id()));
         match fs::write(&tmp, embedded_lf.as_bytes()) {
             Ok(()) => {
-                if let Err(rename_err) = fs::rename(&tmp, &target) {
-                    if let Err(write_err) = fs::write(&target, embedded_lf.as_bytes()) {
-                        eprintln!(
-                            "[pinlist] failed to deploy MCP script to {}: rename={rename_err}, write={write_err}",
-                            target.display()
-                        );
-                    }
+                if let Err(replace_err) = replace_file_atomic(&tmp, &target) {
+                    eprintln!(
+                        "[pinlist] failed to deploy MCP script to {}: {replace_err}",
+                        target.display()
+                    );
+                    let _ = fs::remove_file(&tmp);
                 }
-                let _ = fs::remove_file(&tmp);
             }
             Err(err) => {
                 eprintln!("[pinlist] failed to stage MCP script {}: {err}", tmp.display());
@@ -1038,5 +1086,15 @@ END:VCALENDAR";
         assert!(mcp_path.ends_with(Path::new("mcp").join("pinlist_mcp.py")));
         assert!(fs::read_to_string(&mcp_path).unwrap().contains("pinlist-mcp"));
         let _ = fs::remove_dir_all(&tmp_vault);
+    }
+
+    #[test]
+    fn rfc3339_parser_handles_offsets_and_non_ascii_safely() {
+        let a = parse_rfc3339_to_ms("2026-12-23T12:00:00+03:00").unwrap();
+        let b = parse_rfc3339_to_ms("2026-12-23T12:00:00+0300").unwrap();
+        let c = parse_rfc3339_to_ms("2026-12-23T09:00:00Z").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a, c);
+        assert!(parse_rfc3339_to_ms("2026-Şub-23T12:00:00Z").is_none());
     }
 }

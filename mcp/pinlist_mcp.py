@@ -93,7 +93,24 @@ def default_state() -> dict[str, Any]:
     }
 
 
+def _next_top_sort_order(state: dict[str, Any]) -> int | None:
+    orders = [
+        t.get("sortOrder")
+        for t in state.get("tasks", [])
+        if not t.get("completed")
+        and isinstance(t.get("sortOrder"), int)
+        and not isinstance(t.get("sortOrder"), bool)
+    ]
+    if not orders:
+        return None
+    return min(orders) - 1000
+
+
 def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
+    task.setdefault("hidden", False)
+    task["hidden"] = bool(task.get("hidden", False))
+    if "sortOrder" not in task:
+        task["sortOrder"] = None
     subtasks = task.get("subtasks") or []
     for sub in subtasks:
         if sub.get("completed"):
@@ -113,28 +130,81 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     return task
 
 
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    last_err: Exception | None = None
+    for attempt in range(6):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_err = exc
+            if attempt < 5:
+                time.sleep(0.03 * (attempt + 1))
+    if last_err is not None:
+        raise last_err
+
+
+def _read_text_with_retry(path: Path) -> str:
+    last_err: Exception | None = None
+    for attempt in range(4):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(0.025 * (attempt + 1))
+    if last_err is not None:
+        raise last_err
+    return ""
+
+
 def load_state(path: Path) -> dict[str, Any]:
     if not path.exists():
+        bak = path.with_suffix(".json.bak")
+        if bak.exists():
+            try:
+                return json.loads(_read_text_with_retry(bak))
+            except Exception:
+                pass
         return default_state()
-    raw = path.read_text(encoding="utf-8").strip()
+    raw = _read_text_with_retry(path).strip()
     if not raw:
+        bak = path.with_suffix(".json.bak")
+        if bak.exists():
+            try:
+                return json.loads(_read_text_with_retry(bak))
+            except Exception:
+                pass
         return default_state()
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
         bak = path.with_suffix(".json.bak")
         if bak.exists():
-            return json.loads(bak.read_text(encoding="utf-8"))
+            return json.loads(_read_text_with_retry(bak))
         raise
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        shutil.copy2(path, path.with_suffix(".json.bak"))
+        try:
+            existing_raw = _read_text_with_retry(path).strip()
+            if existing_raw:
+                json.loads(existing_raw)
+                shutil.copy2(path, path.with_suffix(".json.bak"))
+        except (OSError, ValueError):
+            pass
     tmp = path.parent / f".pinlist-mcp-{os.getpid()}-{uuid.uuid4().hex[:6]}.tmp"
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        _replace_with_retry(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 _MARKER_RE = re.compile(r"<!--\s*pinlist:([^\s>]+)\s*-->")
@@ -196,9 +266,26 @@ def export_obsidian_board(state: dict[str, Any], force: bool = False) -> tuple[b
         lines.append("")
 
     sync_file = vault_dir / "Pinlist.md"
+    rendered = "\n".join(lines).rstrip() + "\n"
+    if sync_file.exists():
+        try:
+            existing = sync_file.read_text(encoding="utf-8").replace("\r\n", "\n")
+            marker = "## For future agent"
+            if marker in existing and marker in rendered:
+                if existing[existing.index(marker):].rstrip() == rendered[rendered.index(marker):].rstrip():
+                    return True, exported
+        except OSError:
+            pass
     tmp = vault_dir / f".pinlist-sync-{os.getpid()}-{uuid.uuid4().hex[:6]}.tmp"
-    tmp.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
-    os.replace(tmp, sync_file)
+    try:
+        tmp.write_text(rendered, encoding="utf-8")
+        _replace_with_retry(tmp, sync_file)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return True, exported
 
 
@@ -249,7 +336,7 @@ def sync_obsidian_vault(state: dict[str, Any]) -> dict[str, Any]:
                 parent = next((t for t in tasks if t.get("id") == last_task_id), None)
                 if parent is not None:
                     subs = parent.setdefault("subtasks", [])
-                    sub = next((s for s in subs if s.get("title", "").lower() == clean_title.lower()), None)
+                    sub = next((s for s in subs if s.get("title", "").casefold() == clean_title.casefold()), None)
                     if sub is not None:
                         if bool(sub.get("completed")) != checked:
                             sub["completed"] = checked
@@ -280,7 +367,7 @@ def sync_obsidian_vault(state: dict[str, Any]) -> dict[str, Any]:
                         updated += 1
                     last_task_id = marker_id
                     continue
-            existing_title = next((t for t in tasks if t.get("title", "").lower() == clean_title.lower()), None)
+            existing_title = next((t for t in tasks if t.get("title", "").casefold() == clean_title.casefold()), None)
             if existing_title is not None:
                 last_task_id = existing_title["id"]
                 continue
@@ -307,6 +394,8 @@ def sync_obsidian_vault(state: dict[str, Any]) -> dict[str, Any]:
                 "sourceMeta": "Pinlist.md",
                 "calendarEventId": None,
                 "pinnedFocus": False,
+                "hidden": False,
+                "sortOrder": None if checked else _next_top_sort_order(state),
                 "progressLog": [{"id": f"log-{uuid.uuid4().hex[:8]}", "timestamp": ts, "text": "Obsidian Pinlist.md dosyasından içe aktarıldı", "author": "obsidian"}],
             }))
             last_task_id = new_id
@@ -348,7 +437,7 @@ def sync_obsidian_vault(state: dict[str, Any]) -> dict[str, Any]:
                 if marker_id:
                     existing = next((t for t in tasks if t.get("id") == marker_id), None)
                 if existing is None:
-                    existing = next((t for t in tasks if t.get("title", "").lower() == clean_title.lower()), None)
+                    existing = next((t for t in tasks if t.get("title", "").casefold() == clean_title.casefold()), None)
                 if existing is not None:
                     if checked and not bool(existing.get("completed")):
                         existing["completed"] = True
@@ -380,6 +469,8 @@ def sync_obsidian_vault(state: dict[str, Any]) -> dict[str, Any]:
                     "sourceMeta": rel,
                     "calendarEventId": None,
                     "pinnedFocus": False,
+                    "hidden": False,
+                    "sortOrder": None if checked else _next_top_sort_order(state),
                     "progressLog": [{"id": f"log-{uuid.uuid4().hex[:8]}", "timestamp": ts, "text": f"Obsidian ({rel}) #pinlist etiketinden içe aktarıldı", "author": "obsidian"}],
                 }))
                 imported += 1
@@ -403,7 +494,7 @@ def find_existing_list(state: dict[str, Any], list_name: str | None, list_id: st
     if list_name:
         cleaned = list_name.strip()
         for lst in lists:
-            if lst.get("name", "").lower() == cleaned.lower():
+            if lst.get("name", "").casefold() == cleaned.casefold():
                 return lst["id"]
     return None
 
@@ -419,9 +510,9 @@ def find_or_create_list(state: dict[str, Any], list_name: str | None, list_id: s
         raise ValueError(f"List id not found: {list_id}")
     target_name = (list_name or state.get("settings", {}).get("integrations", {}).get("aiDefaultListName") or "AI").strip()
     for lst in lists:
-        if lst.get("name", "").lower() == target_name.lower():
+        if lst.get("name", "").casefold() == target_name.casefold():
             return lst["id"]
-    if target_name.lower() in RESERVED_ALL_NAMES:
+    if target_name.casefold() in RESERVED_ALL_NAMES:
         raise ValueError(f"'{target_name}' is reserved for the All-lists view; specify an existing list name or a distinct custom list name")
     new_id = f"list-{uuid.uuid4().hex[:8]}"
     lists.append({"id": new_id, "name": target_name, "color": "violet", "createdAt": now_ms()})
@@ -450,6 +541,7 @@ TOOLS = [
                 "status": {"type": "string", "enum": ["active", "completed", "all"]},
                 "source": {"type": "string"},
                 "priority": {"type": "string"},
+                "include_hidden": {"type": "boolean", "default": True},
             },
         },
     },
@@ -501,6 +593,7 @@ TOOLS = [
                 "due_at": {"type": "integer"},
                 "reminder_at": {"type": "integer"},
                 "pinned_focus": {"type": "boolean"},
+                "hidden": {"type": "boolean"},
                 "log_entry": {"type": "string"},
                 "author": {"type": "string", "default": "hermes"},
             },
@@ -573,11 +666,13 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "activeCount": l_active,
                 "completedCount": l_done,
             })
+        hidden_count = sum(1 for t in active if t.get("hidden"))
         return {
             "statePath": str(path),
             "lists": lists_summary,
             "aiDefaultListName": integrations.get("aiDefaultListName", "AI"),
             "activeCount": len(active),
+            "hiddenCount": hidden_count,
             "completedCount": len(done),
             "focusTasks": focus,
             "aiEnabled": integrations.get("aiEnabled", True),
@@ -590,13 +685,14 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         status = args.get("status", "active")
         source = args.get("source")
         priority = args.get("priority")
+        include_hidden = bool(args.get("include_hidden", True))
         list_id_filter = None
         if list_name:
             for lst in state.get("lists", []):
-                if lst.get("name", "").lower() == list_name.lower():
+                if lst.get("name", "").casefold() == list_name.casefold():
                     list_id_filter = lst["id"]
                     break
-            if list_id_filter is None and list_name.lower() not in RESERVED_ALL_NAMES:
+            if list_id_filter is None and list_name.casefold() not in RESERVED_ALL_NAMES:
                 return {"count": 0, "tasks": [], "note": f"No list named '{list_name}'"}
         result = []
         for t in state.get("tasks", []):
@@ -605,6 +701,8 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if status == "active" and t.get("completed"):
                 continue
             if status == "completed" and not t.get("completed"):
+                continue
+            if not include_hidden and t.get("hidden"):
                 continue
             if source and t.get("source") != source:
                 continue
@@ -657,6 +755,8 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "sourceMeta": f"MCP:{source}",
             "calendarEventId": None,
             "pinnedFocus": bool(args.get("pinned_focus", False)),
+            "hidden": False,
+            "sortOrder": _next_top_sort_order(state),
             "progressLog": [
                 {
                     "id": f"log-{uuid.uuid4().hex[:8]}",
@@ -691,6 +791,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             ("due_at", "dueAt"),
             ("reminder_at", "reminderAt"),
             ("pinned_focus", "pinnedFocus"),
+            ("hidden", "hidden"),
         ]:
             if k_arg in args and args[k_arg] is not None:
                 task[k_field] = args[k_arg]
@@ -699,6 +800,9 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if task["progress"] == 100:
                 task["completed"] = True
                 task["completedAt"] = ts
+            elif args.get("completed") is None and not task.get("subtasks"):
+                task["completed"] = False
+                task["completedAt"] = None
         if "completed" in args and args["completed"] is not None:
             task["completed"] = bool(args["completed"])
             task["completedAt"] = ts if task["completed"] else None
@@ -729,7 +833,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if sub_id:
             target = next((s for s in subtasks if s.get("id") == sub_id), None)
         if target is None and sub_title:
-            target = next((s for s in subtasks if s.get("title", "").lower() == sub_title.lower()), None)
+            target = next((s for s in subtasks if s.get("title", "").casefold() == sub_title.casefold()), None)
         if target is None:
             if not sub_title:
                 return {"error": "Provide existing subtask_id or title to create/match subtask"}
@@ -825,7 +929,7 @@ def _iter_stdin_lines():
 
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"):
-        print("pinlist-mcp 0.5.2")
+        print("pinlist-mcp 0.5.3")
         return
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
@@ -853,7 +957,7 @@ def main() -> None:
                 "result": {
                     "protocolVersion": proto,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "pinlist-mcp", "version": "0.5.2"},
+                    "serverInfo": {"name": "pinlist-mcp", "version": "0.5.3"},
                 },
             })
         elif method == "notifications/initialized":

@@ -361,7 +361,7 @@ def http_get_bytes(
     insecure_tls: bool = False,
 ) -> bytes:
     headers = {
-        "User-Agent": "Pinlist-Setup/0.5.2",
+        "User-Agent": "Pinlist-Setup/0.5.3",
         "Accept": accept or ("application/vnd.github+json" if "api.github.com" in url else "*/*"),
     }
     if github_token:

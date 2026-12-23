@@ -143,7 +143,20 @@ pub struct TaskItem {
     #[serde(default)]
     pub pinned_focus: bool,
     #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub sort_order: Option<i64>,
+    #[serde(default)]
     pub progress_log: Vec<ProgressEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,6 +299,8 @@ pub struct AppSettings {
     #[serde(default = "default_glass_backdrop")]
     pub glass_backdrop: String,
     #[serde(default)]
+    pub widget_bounds: Option<WindowBounds>,
+    #[serde(default)]
     pub modules: WidgetModules,
     #[serde(default)]
     pub integrations: IntegrationSettings,
@@ -311,6 +326,7 @@ impl Default for AppSettings {
             glass_enabled: false,
             glass_opacity: default_glass_opacity(),
             glass_backdrop: default_glass_backdrop(),
+            widget_bounds: None,
             modules: WidgetModules::default(),
             integrations: IntegrationSettings::default(),
         }

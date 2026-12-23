@@ -345,3 +345,69 @@ export function ExternalLinkIcon({ size = 12 }: IconProps) {
     </svg>
   );
 }
+
+export function AllListsIcon({ size = 12, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <rect x="3.5" y="3.5" width="6.8" height="6.8" rx="1.6" stroke="currentColor" strokeWidth="1.9" />
+      <rect x="13.7" y="3.5" width="6.8" height="6.8" rx="1.6" stroke="currentColor" strokeWidth="1.9" />
+      <rect x="3.5" y="13.7" width="6.8" height="6.8" rx="1.6" stroke="currentColor" strokeWidth="1.9" />
+      <rect x="13.7" y="13.7" width="6.8" height="6.8" rx="1.6" stroke="currentColor" strokeWidth="1.9" />
+    </svg>
+  );
+}
+
+export function ChevronLeftIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M15 6l-6 6 6 6"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function GripIcon({ size = 12, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <circle cx="9" cy="6" r="1.5" fill="currentColor" />
+      <circle cx="15" cy="6" r="1.5" fill="currentColor" />
+      <circle cx="9" cy="12" r="1.5" fill="currentColor" />
+      <circle cx="15" cy="12" r="1.5" fill="currentColor" />
+      <circle cx="9" cy="18" r="1.5" fill="currentColor" />
+      <circle cx="15" cy="18" r="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function EyeIcon({ size = 13, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M2.5 12s3.6-6.2 9.5-6.2S21.5 12 21.5 12s-3.6 6.2-9.5 6.2S2.5 12 2.5 12Z"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="12" r="2.7" stroke="currentColor" strokeWidth="1.8" />
+    </svg>
+  );
+}
+
+export function EyeOffIcon({ size = 13, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M3.5 3.5l17 17M10.6 6.05A9.4 9.4 0 0 1 12 5.8c5.9 0 9.5 6.2 9.5 6.2a16.8 16.8 0 0 1-3.1 3.9M6.7 8.4A16.5 16.5 0 0 0 2.5 12s3.6 6.2 9.5 6.2c1.5 0 2.9-.38 4.1-1.02"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

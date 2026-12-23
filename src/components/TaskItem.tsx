@@ -7,6 +7,9 @@ import {
   CheckIcon,
   ChevronIcon,
   ClockIcon,
+  EyeIcon,
+  EyeOffIcon,
+  GripIcon,
   RepeatIcon,
   SparklesIcon,
   StarIcon,
@@ -26,8 +29,15 @@ interface TaskItemProps {
   isExpandedLayout: boolean;
   isSelected: boolean;
   defaultExpanded?: boolean;
+  canReorder?: boolean;
+  isDragging?: boolean;
+  dropIndicator?: 'before' | 'after' | null;
+  onStartReorderPointerDown?: (taskId: string, e: React.PointerEvent<HTMLElement>, fromGrip: boolean) => void;
+  onMoveTaskByStep?: (taskId: string, delta: -1 | 1) => void;
+  shouldSuppressClick?: (taskId: string) => boolean;
   onSelectTask: (taskId: string) => void;
   onToggleComplete: (taskId: string) => void;
+  onToggleHidden: (taskId: string) => void;
   onUpdateProgress: (taskId: string, progress: number) => void;
   onUpdateTask: (taskId: string, patch: Partial<TaskItemModel>) => void;
   onDeleteTask: (taskId: string) => void;
@@ -38,7 +48,7 @@ interface TaskItemProps {
   onAddLogEntry: (taskId: string, text: string) => void;
 }
 
-function formatSourceLabel(source: string): string {
+function formatSourceLabel(source: string, lang: Language): string {
   switch (source.toLowerCase()) {
     case 'hermes':
       return 'Hermes';
@@ -51,7 +61,7 @@ function formatSourceLabel(source: string): string {
     case 'obsidian':
       return 'Obsidian';
     case 'calendar':
-      return 'Takvim';
+      return lang === 'tr' ? 'Takvim' : 'Calendar';
     default:
       return source;
   }
@@ -68,8 +78,15 @@ export const TaskItem = memo(function TaskItem({
   isExpandedLayout,
   isSelected,
   defaultExpanded = false,
+  canReorder = false,
+  isDragging = false,
+  dropIndicator = null,
+  onStartReorderPointerDown,
+  onMoveTaskByStep,
+  shouldSuppressClick,
   onSelectTask,
   onToggleComplete,
+  onToggleHidden,
   onUpdateProgress,
   onUpdateTask,
   onDeleteTask,
@@ -98,6 +115,7 @@ export const TaskItem = memo(function TaskItem({
   };
 
   const handleCardTitleClick = () => {
+    if (shouldSuppressClick?.(task.id)) return;
     if (isExpandedLayout) {
       onSelectTask(task.id);
     } else {
@@ -105,7 +123,21 @@ export const TaskItem = memo(function TaskItem({
     }
   };
 
+  const handleCardPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (!canReorder || !onStartReorderPointerDown || e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        '.drag-grip-btn, .task-check, .task-row-actions, .progress-track, .details-panel, .meta-chip, input, select, textarea, a'
+      )
+    ) {
+      return;
+    }
+    onStartReorderPointerDown(task.id, e, false);
+  };
+
   const showMetaRow =
+    task.hidden ||
     listBadge !== null ||
     (showAiBadges && task.source !== 'user') ||
     task.priority !== 'normal' ||
@@ -116,11 +148,46 @@ export const TaskItem = memo(function TaskItem({
 
   return (
     <article
+      data-task-id={task.id}
+      onPointerDown={handleCardPointerDown}
       className={`task-card prio-${task.priority} ${task.completed ? 'is-completed' : ''} ${
-        isSelected && isExpandedLayout ? 'is-selected' : ''
+        task.hidden ? 'is-hidden' : ''
+      } ${isSelected && isExpandedLayout ? 'is-selected' : ''} ${
+        canReorder ? 'is-reorderable' : ''
+      } ${isDragging ? 'is-dragging' : ''} ${
+        dropIndicator === 'before'
+          ? 'drop-before'
+          : dropIndicator === 'after'
+            ? 'drop-after'
+            : ''
       }`}
     >
       <div className="task-top-row">
+        {canReorder && (
+          <button
+            type="button"
+            className="drag-grip-btn"
+            title={copy.task.dragReorderTooltip}
+            aria-label={copy.task.dragReorderTooltip}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              onStartReorderPointerDown?.(task.id, e, true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                onMoveTaskByStep?.(task.id, -1);
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                onMoveTaskByStep?.(task.id, 1);
+              }
+            }}
+          >
+            <GripIcon size={11} />
+          </button>
+        )}
+
         <button
           type="button"
           className={`task-check ${task.completed ? 'is-checked' : ''}`}
@@ -135,6 +202,15 @@ export const TaskItem = memo(function TaskItem({
           type="button"
           className="task-title-btn"
           onClick={handleCardTitleClick}
+          onKeyDown={(e) => {
+            if (canReorder && e.altKey && e.key === 'ArrowUp') {
+              e.preventDefault();
+              onMoveTaskByStep?.(task.id, -1);
+            } else if (canReorder && e.altKey && e.key === 'ArrowDown') {
+              e.preventDefault();
+              onMoveTaskByStep?.(task.id, 1);
+            }
+          }}
         >
           <span className="task-title">{task.title}</span>
           {task.nextStep && !task.completed && (
@@ -143,11 +219,23 @@ export const TaskItem = memo(function TaskItem({
         </button>
 
         <div className="task-row-actions">
+          {(!task.completed || task.hidden) && (
+            <button
+              type="button"
+              className={`card-icon-btn card-hide-btn ${task.hidden ? 'is-hidden-active' : ''}`}
+              onClick={() => onToggleHidden(task.id)}
+              title={task.hidden ? copy.task.unhideTask : copy.task.hideTask}
+              aria-label={task.hidden ? copy.task.unhideTask : copy.task.hideTask}
+            >
+              {task.hidden ? <EyeIcon size={12} /> : <EyeOffIcon size={12} />}
+            </button>
+          )}
           <button
             type="button"
             className={`card-icon-btn ${task.pinnedFocus ? 'is-starred' : ''}`}
             onClick={() => onUpdateTask(task.id, { pinnedFocus: !task.pinnedFocus })}
             title={task.pinnedFocus ? copy.focus.unpinFocusTooltip : copy.focus.pinFocusTooltip}
+            aria-label={task.pinnedFocus ? copy.focus.unpinFocusTooltip : copy.focus.pinFocusTooltip}
           >
             <StarIcon size={12} />
           </button>
@@ -157,6 +245,7 @@ export const TaskItem = memo(function TaskItem({
               className={`card-icon-btn ${expanded ? 'is-open' : ''}`}
               onClick={() => setExpanded((prev) => !prev)}
               title={copy.task.detailsToggle}
+              aria-label={copy.task.detailsToggle}
             >
               <ChevronIcon size={13} className={expanded ? 'chevron-rotated' : ''} />
             </button>
@@ -166,6 +255,7 @@ export const TaskItem = memo(function TaskItem({
             className="card-icon-btn is-danger"
             onClick={() => onDeleteTask(task.id)}
             title={copy.task.deleteTask}
+            aria-label={copy.task.deleteTask}
           >
             <TrashIcon size={12} />
           </button>
@@ -174,6 +264,12 @@ export const TaskItem = memo(function TaskItem({
 
       {showMetaRow && (
         <div className="task-meta-row">
+          {task.hidden && (
+            <span className="meta-chip chip-hidden">
+              <EyeOffIcon size={10} />
+              <span>{copy.task.hiddenBadge}</span>
+            </span>
+          )}
           {listBadge && (
             <button
               type="button"
@@ -191,7 +287,7 @@ export const TaskItem = memo(function TaskItem({
           {showAiBadges && task.source !== 'user' && (
             <span className={`meta-chip chip-source-${task.source.toLowerCase()}`}>
               <SparklesIcon size={10} />
-              <span>{formatSourceLabel(task.source)}</span>
+              <span>{formatSourceLabel(task.source, lang)}</span>
             </span>
           )}
           {task.priority !== 'normal' && (
@@ -240,6 +336,7 @@ export const TaskItem = memo(function TaskItem({
           tabIndex={hasSubtasks ? -1 : 0}
           onPointerDown={(e) => {
             if (hasSubtasks) return;
+            e.stopPropagation();
             draggingRef.current = true;
             (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
             updateProgressFromClientX(e.clientX);
@@ -249,6 +346,12 @@ export const TaskItem = memo(function TaskItem({
             updateProgressFromClientX(e.clientX);
           }}
           onPointerUp={() => {
+            draggingRef.current = false;
+          }}
+          onPointerCancel={() => {
+            draggingRef.current = false;
+          }}
+          onLostPointerCapture={() => {
             draggingRef.current = false;
           }}
           onKeyDown={(e) => {
@@ -275,6 +378,7 @@ export const TaskItem = memo(function TaskItem({
           lists={lists}
           compact
           onUpdateTask={onUpdateTask}
+          onToggleHidden={onToggleHidden}
           onAddSubtask={onAddSubtask}
           onCycleSubtaskStatus={onCycleSubtaskStatus}
           onToggleSubtask={onToggleSubtask}

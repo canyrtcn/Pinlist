@@ -61,7 +61,16 @@ export interface TaskItem {
   sourceMeta: string | null;
   calendarEventId: string | null;
   pinnedFocus: boolean;
+  hidden: boolean;
+  sortOrder: number | null;
   progressLog: ProgressEntry[];
+}
+
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface TaskList {
@@ -129,6 +138,7 @@ export interface AppSettings {
   glassEnabled: boolean;
   glassOpacity: number;
   glassBackdrop: GlassBackdrop;
+  widgetBounds?: WindowBounds | null;
   modules: WidgetModules;
   integrations: IntegrationSettings;
 }

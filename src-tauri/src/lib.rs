@@ -10,12 +10,15 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, RunEvent, Size, State, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, RunEvent,
+    Size, State, WebviewWindow, WindowEvent,
+};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use crate::icon_gen::{build_icon_palette, preset_palette, render_theme_icon_rgba, IconPalette};
@@ -23,9 +26,10 @@ use crate::integrations::{
     detect_integration_info, ensure_embedded_mcp_script, export_obsidian_board, sync_calendar_state,
     sync_obsidian_state, IntegrationInfo, SyncResult,
 };
-use crate::models::{AdaptivePalette, AppSettings, AppStateData};
+use crate::models::{AdaptivePalette, AppSettings, AppStateData, WindowBounds};
 use crate::storage::{
-    get_file_mtime_ms, load_state_from_path, save_state_to_path, state_file_path,
+    fnv1a_hash, get_file_mtime_ms, load_state_from_path, read_file_hash, save_state_to_path,
+    save_state_to_path_with_hash, state_file_path, update_widget_bounds_atomic,
 };
 use crate::updater::{
     check_github_releases as fetch_releases_blocking,
@@ -45,9 +49,127 @@ struct RuntimeState {
     hide_taskbar_in_widget: AtomicBool,
     window_mode_expanded: AtomicBool,
     explicit_quit: AtomicBool,
+    initial_setup_done: AtomicBool,
+    tray_lang_tr: AtomicBool,
     window_visible: Arc<AtomicBool>,
     pending_sync: Arc<AtomicBool>,
     last_known_mtime: Arc<AtomicU64>,
+    last_written_hash: Arc<AtomicU64>,
+    obsidian_board_hash: Arc<AtomicU64>,
+    last_widget_bounds: Mutex<Option<WindowBounds>>,
+    persisted_widget_bounds: Mutex<Option<WindowBounds>>,
+    obsidian_export_pending: Arc<Mutex<Option<AppStateData>>>,
+    obsidian_export_running: Arc<AtomicBool>,
+}
+
+fn schedule_obsidian_export(rt: &RuntimeState, state: AppStateData) {
+    if let Ok(mut pending) = rt.obsidian_export_pending.lock() {
+        *pending = Some(state);
+    } else {
+        return;
+    }
+    if rt
+        .obsidian_export_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let pending_slot = Arc::clone(&rt.obsidian_export_pending);
+        let running_flag = Arc::clone(&rt.obsidian_export_running);
+        std::thread::spawn(move || loop {
+            let next = pending_slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(st) = next {
+                let _ = export_obsidian_board(&st);
+            } else {
+                running_flag.store(false, Ordering::SeqCst);
+                let has_more = pending_slot.lock().ok().map(|g| g.is_some()).unwrap_or(false);
+                if has_more
+                    && running_flag
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        });
+    }
+}
+
+fn compute_board_hash(state: &AppStateData) -> u64 {
+    let lists_json = serde_json::to_vec(&state.lists).unwrap_or_default();
+    let tasks_json = serde_json::to_vec(&state.tasks).unwrap_or_default();
+    let mut combined = Vec::with_capacity(lists_json.len() + tasks_json.len() + 1);
+    combined.extend_from_slice(&lists_json);
+    combined.push(0xff);
+    combined.extend_from_slice(&tasks_json);
+    fnv1a_hash(&combined)
+}
+
+fn build_localized_tray_menu(app: &AppHandle, is_tr: bool) -> tauri::Result<Menu<tauri::Wry>> {
+    let (show_lbl, hide_lbl, quit_lbl) = if is_tr {
+        ("Pinlist'i Göster", "Tepsiye Gizle", "Çıkış")
+    } else {
+        ("Show Pinlist", "Hide to Tray", "Quit")
+    };
+    let show_item = MenuItem::with_id(app, "show", show_lbl, true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, "hide", hide_lbl, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", quit_lbl, true, None::<&str>)?;
+    Menu::with_items(app, &[&show_item, &hide_item, &quit_item])
+}
+
+fn sync_tray_language(app: &AppHandle, lang: &str) {
+    let is_tr = !lang.eq_ignore_ascii_case("en");
+    let rt = app.state::<RuntimeState>();
+    if rt.tray_lang_tr.swap(is_tr, Ordering::Relaxed) != is_tr {
+        if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+            if let Ok(menu) = build_localized_tray_menu(app, is_tr) {
+                let _ = tray.set_menu(Some(menu));
+            }
+        }
+    }
+}
+
+fn capture_current_widget_bounds(window: &WebviewWindow) -> Option<WindowBounds> {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    if size.width < 320 || size.height < 420 || size.width > 2400 || size.height > 2000 {
+        return None;
+    }
+    // Ignore Win32 minimized sentinel coordinates (-32000)
+    if pos.x <= -16000 || pos.y <= -16000 {
+        return None;
+    }
+    Some(WindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+    })
+}
+
+fn persist_widget_bounds_if_changed(app: &AppHandle) {
+    let rt = app.state::<RuntimeState>();
+    let latest = rt.last_widget_bounds.lock().ok().and_then(|g| g.clone());
+    let persisted = rt.persisted_widget_bounds.lock().ok().and_then(|g| g.clone());
+    let Some(bounds) = latest else {
+        return;
+    };
+    if Some(&bounds) == persisted.as_ref() {
+        return;
+    }
+    if let Ok(path) = resolve_state_path(app) {
+        if let Ok((_, hash)) = update_widget_bounds_atomic(&path, bounds.clone()) {
+            rt.last_written_hash.store(hash, Ordering::Relaxed);
+            rt.last_known_mtime
+                .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+            if let Ok(mut g) = rt.persisted_widget_bounds.lock() {
+                *g = Some(bounds);
+            }
+        }
+    }
 }
 
 fn fallback_log_path() -> Option<PathBuf> {
@@ -125,7 +247,7 @@ fn ensure_window_on_screen(window: &WebviewWindow) {
     };
     let cx = pos.x + (size.width as i32) / 2;
     let cy = pos.y + (size.height as i32) / 2;
-    let on_any = monitors.iter().any(|m| {
+    let center_monitor = monitors.iter().find(|m| {
         let mp = m.position();
         let ms = m.size();
         cx >= mp.x
@@ -133,37 +255,107 @@ fn ensure_window_on_screen(window: &WebviewWindow) {
             && cy >= mp.y
             && cy <= mp.y + ms.height as i32
     });
-    if !on_any {
-        if let Some(primary) = window.primary_monitor().ok().flatten().or_else(|| monitors.into_iter().next()) {
-            let mp = primary.position();
-            let ms = primary.size();
-            let target_x = mp.x + (ms.width as i32 - size.width as i32 - 32).max(24);
-            let target_y = mp.y + 40;
-            let _ = window.set_position(Position::Physical(PhysicalPosition {
-                x: target_x,
-                y: target_y,
-            }));
+    if let Some(m) = center_monitor {
+        let mp = m.position();
+        let ms = m.size();
+        let right = pos.x + size.width as i32;
+        let bottom = pos.y + size.height as i32;
+        let point_on_any = |px: i32, py: i32| -> bool {
+            monitors.iter().any(|om| {
+                let omp = om.position();
+                let oms = om.size();
+                px >= omp.x
+                    && px <= omp.x + oms.width as i32
+                    && py >= omp.y
+                    && py <= omp.y + oms.height as i32
+            })
+        };
+        let left_on_any = point_on_any(pos.x, cy);
+        let right_on_any = point_on_any(right, cy);
+        let top_on_any = point_on_any(cx, pos.y);
+        let bottom_on_any = point_on_any(cx, bottom);
+        let mut nx = pos.x;
+        let mut ny = pos.y;
+        if !right_on_any && right > mp.x + ms.width as i32 {
+            nx = (mp.x + ms.width as i32 - size.width as i32 - 12).max(mp.x + 12);
+        } else if !left_on_any && pos.x < mp.x {
+            nx = mp.x + 12;
         }
+        if !bottom_on_any && bottom > mp.y + ms.height as i32 {
+            ny = (mp.y + ms.height as i32 - size.height as i32 - 12).max(mp.y + 12);
+        } else if !top_on_any && pos.y < mp.y {
+            ny = mp.y + 12;
+        }
+        if nx != pos.x || ny != pos.y {
+            let _ = window.set_position(Position::Physical(PhysicalPosition { x: nx, y: ny }));
+        }
+        return;
+    }
+    if let Some(primary) = window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| monitors.into_iter().next())
+    {
+        let mp = primary.position();
+        let ms = primary.size();
+        let target_x = mp.x + (ms.width as i32 - size.width as i32 - 32).max(24);
+        let target_y = mp.y + 40;
+        let _ = window.set_position(Position::Physical(PhysicalPosition {
+            x: target_x,
+            y: target_y,
+        }));
     }
 }
 
-fn apply_window_mode_and_taskbar(app: &AppHandle, mode: &str, hide_taskbar_in_widget: bool) {
+fn apply_window_mode_and_taskbar(
+    app: &AppHandle,
+    mode: &str,
+    hide_taskbar_in_widget: bool,
+    is_startup: bool,
+) {
     let is_expanded = mode == "expanded";
-    app.state::<RuntimeState>()
-        .window_mode_expanded
-        .store(is_expanded, Ordering::Relaxed);
+    let rt = app.state::<RuntimeState>();
     if let Some(window) = app.get_webview_window("main") {
-        let (w, h) = if is_expanded {
-            (860.0, 700.0)
+        if is_expanded {
+            if !is_startup && !rt.window_mode_expanded.load(Ordering::SeqCst) {
+                if let Some(b) = capture_current_widget_bounds(&window) {
+                    if let Ok(mut g) = rt.last_widget_bounds.lock() {
+                        *g = Some(b);
+                    }
+                }
+            }
+            rt.window_mode_expanded.store(true, Ordering::SeqCst);
+            let _ = window.set_size(Size::Logical(LogicalSize {
+                width: 860.0,
+                height: 700.0,
+            }));
         } else {
-            (420.0, 680.0)
-        };
-        let _ = window.set_size(Size::Logical(LogicalSize {
-            width: w,
-            height: h,
-        }));
+            let was_expanded = rt.window_mode_expanded.load(Ordering::SeqCst);
+            let saved_bounds = rt.last_widget_bounds.lock().ok().and_then(|g| g.clone());
+            if let Some(b) = saved_bounds {
+                let _ = window.set_size(Size::Physical(PhysicalSize {
+                    width: b.width,
+                    height: b.height,
+                }));
+                if is_startup || was_expanded {
+                    let _ = window.set_position(Position::Physical(PhysicalPosition {
+                        x: b.x,
+                        y: b.y,
+                    }));
+                }
+            } else {
+                let _ = window.set_size(Size::Logical(LogicalSize {
+                    width: 420.0,
+                    height: 680.0,
+                }));
+            }
+            rt.window_mode_expanded.store(false, Ordering::SeqCst);
+        }
         let _ = window.set_skip_taskbar(!is_expanded && hide_taskbar_in_widget);
         ensure_window_on_screen(&window);
+    } else {
+        rt.window_mode_expanded.store(is_expanded, Ordering::SeqCst);
     }
 }
 
@@ -222,19 +414,36 @@ fn load_state(app: AppHandle, rt: State<'_, RuntimeState>) -> Result<AppStateDat
     ensure_adaptive_palette_if_needed(&path, &mut data);
     rt.last_known_mtime
         .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+    if let Some(h) = read_file_hash(&path) {
+        rt.last_written_hash.store(h, Ordering::Relaxed);
+    }
+    rt.obsidian_board_hash
+        .store(compute_board_hash(&data), Ordering::Relaxed);
     rt.close_to_tray
         .store(data.settings.close_to_tray, Ordering::Relaxed);
     rt.hide_taskbar_in_widget
         .store(data.settings.hide_taskbar_in_widget, Ordering::Relaxed);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(data.settings.always_on_top);
+    sync_tray_language(&app, &data.settings.language);
+    if !rt.initial_setup_done.swap(true, Ordering::SeqCst) {
+        if let Some(ref b) = data.settings.widget_bounds {
+            if let Ok(mut g) = rt.last_widget_bounds.lock() {
+                *g = Some(b.clone());
+            }
+            if let Ok(mut g) = rt.persisted_widget_bounds.lock() {
+                *g = Some(b.clone());
+            }
+        }
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_always_on_top(data.settings.always_on_top);
+        }
+        apply_window_mode_and_taskbar(
+            &app,
+            &data.settings.window_mode,
+            data.settings.hide_taskbar_in_widget,
+            true,
+        );
+        apply_settings_visuals(&app, &data.settings);
     }
-    apply_window_mode_and_taskbar(
-        &app,
-        &data.settings.window_mode,
-        data.settings.hide_taskbar_in_widget,
-    );
-    apply_settings_visuals(&app, &data.settings);
     Ok(data)
 }
 
@@ -242,21 +451,38 @@ fn load_state(app: AppHandle, rt: State<'_, RuntimeState>) -> Result<AppStateDat
 fn save_state(
     app: AppHandle,
     rt: State<'_, RuntimeState>,
-    data: AppStateData,
+    mut data: AppStateData,
 ) -> Result<(), String> {
     let path = resolve_state_path(&app)?;
     rt.close_to_tray
         .store(data.settings.close_to_tray, Ordering::Relaxed);
     rt.hide_taskbar_in_widget
         .store(data.settings.hide_taskbar_in_widget, Ordering::Relaxed);
-    let saved = save_state_to_path(&path, &data)?;
+    sync_tray_language(&app, &data.settings.language);
+
+    // Always merge the latest tracked widget bounds so window drags/resizes survive state saves
+    let tracked_bounds = rt.last_widget_bounds.lock().ok().and_then(|g| g.clone());
+    if tracked_bounds.is_some() {
+        data.settings.widget_bounds = tracked_bounds.clone();
+    }
+
+    let (saved, content_hash) = save_state_to_path_with_hash(&path, &data)?;
+    rt.last_written_hash.store(content_hash, Ordering::Relaxed);
     rt.last_known_mtime
         .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+    if let Ok(mut g) = rt.persisted_widget_bounds.lock() {
+        *g = saved.settings.widget_bounds.clone();
+    }
+
     if saved.settings.integrations.obsidian_enabled
         && saved.settings.integrations.obsidian_auto_sync
         && !saved.settings.integrations.obsidian_vault_path.trim().is_empty()
     {
-        let _ = export_obsidian_board(&saved);
+        let board_hash = compute_board_hash(&saved);
+        let prev_hash = rt.obsidian_board_hash.swap(board_hash, Ordering::Relaxed);
+        if board_hash != prev_hash {
+            schedule_obsidian_export(&rt, saved.clone());
+        }
     }
     Ok(())
 }
@@ -278,7 +504,7 @@ fn set_window_mode(
     mode: String,
 ) -> Result<(), String> {
     let hide_tb = rt.hide_taskbar_in_widget.load(Ordering::Relaxed);
-    apply_window_mode_and_taskbar(&app, &mode, hide_tb);
+    apply_window_mode_and_taskbar(&app, &mode, hide_tb, false);
     Ok(())
 }
 
@@ -343,10 +569,20 @@ fn sync_obsidian(
 ) -> Result<SyncResult, String> {
     let path = resolve_state_path(&app)?;
     let mut result = sync_obsidian_state(data)?;
-    if let Some(ref updated_state) = result.state {
-        let saved = save_state_to_path(&path, updated_state)?;
+    if let Some(ref mut updated_state) = result.state {
+        let tracked_bounds = rt.last_widget_bounds.lock().ok().and_then(|g| g.clone());
+        if tracked_bounds.is_some() {
+            updated_state.settings.widget_bounds = tracked_bounds;
+        }
+        let (saved, hash) = save_state_to_path_with_hash(&path, updated_state)?;
+        rt.last_written_hash.store(hash, Ordering::Relaxed);
+        rt.obsidian_board_hash
+            .store(compute_board_hash(&saved), Ordering::Relaxed);
         rt.last_known_mtime
             .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+        if let Ok(mut g) = rt.persisted_widget_bounds.lock() {
+            *g = saved.settings.widget_bounds.clone();
+        }
         result.state = Some(saved);
     }
     Ok(result)
@@ -360,10 +596,20 @@ fn sync_calendar(
 ) -> Result<SyncResult, String> {
     let path = resolve_state_path(&app)?;
     let mut result = sync_calendar_state(data)?;
-    if let Some(ref updated_state) = result.state {
-        let saved = save_state_to_path(&path, updated_state)?;
+    if let Some(ref mut updated_state) = result.state {
+        let tracked_bounds = rt.last_widget_bounds.lock().ok().and_then(|g| g.clone());
+        if tracked_bounds.is_some() {
+            updated_state.settings.widget_bounds = tracked_bounds;
+        }
+        let (saved, hash) = save_state_to_path_with_hash(&path, updated_state)?;
+        rt.last_written_hash.store(hash, Ordering::Relaxed);
+        rt.obsidian_board_hash
+            .store(compute_board_hash(&saved), Ordering::Relaxed);
         rt.last_known_mtime
             .store(get_file_mtime_ms(&path), Ordering::Relaxed);
+        if let Ok(mut g) = rt.persisted_widget_bounds.lock() {
+            *g = saved.settings.widget_bounds.clone();
+        }
         result.state = Some(saved);
     }
     Ok(result)
@@ -395,6 +641,7 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
 
 #[tauri::command]
 fn hide_window(app: AppHandle, rt: State<'_, RuntimeState>) -> Result<(), String> {
+    persist_widget_bounds_if_changed(&app);
     if let Some(window) = app.get_webview_window("main") {
         rt.window_visible.store(false, Ordering::Relaxed);
         window
@@ -468,6 +715,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn quit_app(app: AppHandle, rt: State<'_, RuntimeState>) {
+    persist_widget_bounds_if_changed(&app);
     rt.explicit_quit.store(true, Ordering::SeqCst);
     log_app_event(&app, "explicit quit command");
     app.exit(0);
@@ -478,8 +726,17 @@ fn flush_pending_sync(app: &AppHandle) {
     if rt.pending_sync.swap(false, Ordering::Relaxed) {
         if let Ok(path) = resolve_state_path(app) {
             let current = get_file_mtime_ms(&path);
+            if let Some(disk_hash) = read_file_hash(&path) {
+                if disk_hash == rt.last_written_hash.load(Ordering::Relaxed) {
+                    rt.last_known_mtime.store(current, Ordering::Relaxed);
+                    return;
+                }
+                rt.last_written_hash.store(disk_hash, Ordering::Relaxed);
+            }
             if let Ok(fresh) = load_state_from_path(&path) {
                 rt.last_known_mtime.store(current, Ordering::Relaxed);
+                rt.obsidian_board_hash
+                    .store(compute_board_hash(&fresh), Ordering::Relaxed);
                 let _ = app.emit("pinlist://state-updated", fresh);
             }
         }
@@ -499,6 +756,7 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn hide_main_window(app: &AppHandle) {
+    persist_widget_bounds_if_changed(app);
     let rt = app.state::<RuntimeState>();
     if let Some(window) = app.get_webview_window("main") {
         rt.window_visible.store(false, Ordering::Relaxed);
@@ -535,6 +793,10 @@ pub fn run() {
 
     let last_known_mtime = Arc::new(AtomicU64::new(0));
     let watcher_mtime = Arc::clone(&last_known_mtime);
+    let last_written_hash = Arc::new(AtomicU64::new(0));
+    let watcher_hash = Arc::clone(&last_written_hash);
+    let obsidian_board_hash = Arc::new(AtomicU64::new(0));
+    let watcher_obs_hash = Arc::clone(&obsidian_board_hash);
     let window_visible = Arc::new(AtomicBool::new(true));
     let watcher_visible = Arc::clone(&window_visible);
     let pending_sync = Arc::new(AtomicBool::new(false));
@@ -550,20 +812,37 @@ pub fn run() {
             hide_taskbar_in_widget: AtomicBool::new(true),
             window_mode_expanded: AtomicBool::new(false),
             explicit_quit: AtomicBool::new(false),
+            initial_setup_done: AtomicBool::new(false),
+            tray_lang_tr: AtomicBool::new(true),
             window_visible,
             pending_sync,
             last_known_mtime,
+            last_written_hash,
+            obsidian_board_hash,
+            last_widget_bounds: Mutex::new(None),
+            persisted_widget_bounds: Mutex::new(None),
+            obsidian_export_pending: Arc::new(Mutex::new(None)),
+            obsidian_export_running: Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
             log_app_event(&handle, &format!("startup v{CURRENT_VERSION}"));
 
-            let show_item =
-                MenuItem::with_id(app, "show", "Show Pinlist", true, None::<&str>)?;
-            let hide_item =
-                MenuItem::with_id(app, "hide", "Hide to Tray", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
+            let mut initial_is_tr = true;
+            let mut loaded_data: Option<(PathBuf, AppStateData)> = None;
+            if let Ok(path) = resolve_state_path(&handle) {
+                let _ = ensure_embedded_mcp_script(&path);
+                if let Ok(mut data) = load_state_from_path(&path) {
+                    ensure_adaptive_palette_if_needed(&path, &mut data);
+                    initial_is_tr = !data.settings.language.eq_ignore_ascii_case("en");
+                    loaded_data = Some((path, data));
+                }
+            }
+
+            let menu = build_localized_tray_menu(&handle, initial_is_tr)?;
+            app.state::<RuntimeState>()
+                .tray_lang_tr
+                .store(initial_is_tr, Ordering::Relaxed);
 
             let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .menu(&menu)
@@ -573,6 +852,7 @@ pub fn run() {
                     "show" => show_main_window(app),
                     "hide" => hide_main_window(app),
                     "quit" => {
+                        persist_widget_bounds_if_changed(app);
                         app.state::<RuntimeState>()
                             .explicit_quit
                             .store(true, Ordering::SeqCst);
@@ -599,15 +879,25 @@ pub fn run() {
             tray_builder.build(app)?;
 
             if let Ok(path) = resolve_state_path(&handle) {
-                let _ = ensure_embedded_mcp_script(&path);
-                if let Ok(mut data) = load_state_from_path(&path) {
-                    ensure_adaptive_palette_if_needed(&path, &mut data);
+                if let Some((ref state_path, ref data)) = loaded_data {
                     let rt = app.state::<RuntimeState>();
                     rt.close_to_tray
                         .store(data.settings.close_to_tray, Ordering::Relaxed);
                     rt.hide_taskbar_in_widget
                         .store(data.settings.hide_taskbar_in_widget, Ordering::Relaxed);
-                    watcher_mtime.store(get_file_mtime_ms(&path), Ordering::Relaxed);
+                    if let Some(ref b) = data.settings.widget_bounds {
+                        if let Ok(mut g) = rt.last_widget_bounds.lock() {
+                            *g = Some(b.clone());
+                        }
+                        if let Ok(mut g) = rt.persisted_widget_bounds.lock() {
+                            *g = Some(b.clone());
+                        }
+                    }
+                    watcher_mtime.store(get_file_mtime_ms(state_path), Ordering::Relaxed);
+                    if let Some(h) = read_file_hash(state_path) {
+                        watcher_hash.store(h, Ordering::Relaxed);
+                    }
+                    watcher_obs_hash.store(compute_board_hash(data), Ordering::Relaxed);
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.set_always_on_top(data.settings.always_on_top);
                     }
@@ -615,26 +905,52 @@ pub fn run() {
                         &handle,
                         &data.settings.window_mode,
                         data.settings.hide_taskbar_in_widget,
+                        true,
                     );
                     apply_settings_visuals(&handle, &data.settings);
+                    rt.initial_setup_done.store(true, Ordering::SeqCst);
                 }
 
                 if let Some(parent_dir) = path.parent().map(|p| p.to_path_buf()) {
                     let watch_handle = handle.clone();
                     let watch_path = path.clone();
                     let watch_mtime = Arc::clone(&watcher_mtime);
+                    let watch_hash = Arc::clone(&watcher_hash);
+                    let watch_obs = Arc::clone(&watcher_obs_hash);
                     let watch_vis = Arc::clone(&watcher_visible);
                     let watch_pend = Arc::clone(&watcher_pending);
                     std::thread::spawn(move || {
                         watch_directory_events(&parent_dir, move || {
                             let current = get_file_mtime_ms(&watch_path);
                             let known = watch_mtime.load(Ordering::Relaxed);
-                            if current > 0 && current != known {
-                                if !watch_vis.load(Ordering::Relaxed) {
+                            let disk_hash = read_file_hash(&watch_path);
+                            let known_hash = watch_hash.load(Ordering::Relaxed);
+                            // Ignore self-writes even if OS mtime changed
+                            if let Some(h) = disk_hash {
+                                if h == known_hash && known_hash != 0 {
+                                    if current > 0 {
+                                        watch_mtime.store(current, Ordering::Relaxed);
+                                    }
+                                    return;
+                                }
+                            }
+                            let hash_changed = disk_hash.map(|h| h != known_hash).unwrap_or(false);
+                            if (current > 0 && current != known) || hash_changed {
+                                let actually_visible = watch_vis.load(Ordering::Relaxed)
+                                    || watch_handle
+                                        .get_webview_window("main")
+                                        .and_then(|w| w.is_visible().ok())
+                                        .unwrap_or(false);
+                                if !actually_visible {
                                     watch_pend.store(true, Ordering::Relaxed);
                                     return;
                                 }
+                                watch_vis.store(true, Ordering::Relaxed);
                                 if let Ok(fresh) = load_state_from_path(&watch_path) {
+                                    if let Some(h) = disk_hash {
+                                        watch_hash.store(h, Ordering::Relaxed);
+                                    }
+                                    watch_obs.store(compute_board_hash(&fresh), Ordering::Relaxed);
                                     watch_mtime.store(current, Ordering::Relaxed);
                                     let _ = watch_handle.emit("pinlist://state-updated", fresh);
                                 }
@@ -648,6 +964,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
+                persist_widget_bounds_if_changed(window.app_handle());
                 let rt = window.state::<RuntimeState>();
                 if rt.close_to_tray.load(Ordering::Relaxed)
                     && !rt.explicit_quit.load(Ordering::SeqCst)
@@ -657,6 +974,18 @@ pub fn run() {
                     let _ = window.hide();
                 } else {
                     rt.explicit_quit.store(true, Ordering::SeqCst);
+                }
+            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                let rt = window.state::<RuntimeState>();
+                if !rt.window_mode_expanded.load(Ordering::SeqCst) {
+                    if let Some(main_win) = window.app_handle().get_webview_window("main") {
+                        if let Some(b) = capture_current_widget_bounds(&main_win) {
+                            if let Ok(mut g) = rt.last_widget_bounds.lock() {
+                                *g = Some(b);
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::Focused(true) => {

@@ -48,6 +48,24 @@ extern "system" {
         lpdw_size: *mut u32,
     ) -> i32;
     fn GetCurrentProcessId() -> u32;
+    fn MoveFileExW(
+        lp_existing_file_name: *const u16,
+        lp_new_file_name: *const u16,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: isize,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
 }
 
 #[cfg(windows)]
@@ -347,6 +365,91 @@ where
         std::thread::sleep(std::time::Duration::from_millis(2500));
         on_change();
     }
+}
+
+#[cfg(windows)]
+const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+#[cfg(windows)]
+const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+#[cfg(windows)]
+const ERROR_ACCESS_DENIED: u32 = 5;
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: u32 = 32;
+#[cfg(windows)]
+const ERROR_LOCK_VIOLATION: u32 = 33;
+
+/// Atomically replaces `dst` with `tmp` on Windows via `MoveFileExW` without ever
+/// deleting `dst` first, retrying briefly on transient antivirus/reader sharing locks.
+#[cfg(windows)]
+pub fn replace_file_atomic(tmp: &Path, dst: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    let src_w: Vec<u16> = tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    let mut last_err: u32 = 0;
+    for attempt in 0..6u64 {
+        let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), flags) };
+        if ok != 0 {
+            return Ok(());
+        }
+        last_err = unsafe { GetLastError() };
+        if matches!(
+            last_err,
+            ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION
+        ) && attempt < 5
+        {
+            std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+            continue;
+        }
+        break;
+    }
+    Err(format!(
+        "MoveFileExW failed (win32 error {last_err}) replacing {}",
+        dst.display()
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn replace_file_atomic(tmp: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::rename(tmp, dst)
+        .map_err(|e| format!("Failed to replace {}: {e}", dst.display()))
+}
+
+/// Opens an https:// URL directly via Win32 ShellExecuteW (no cmd.exe shell parsing).
+#[cfg(windows)]
+pub fn open_url_native(url: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    let op_w: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let url_w: Vec<u16> = std::ffi::OsStr::new(url)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            0,
+            op_w.as_ptr(),
+            url_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOW,
+        )
+    };
+    if res <= 32 {
+        return Err(format!("ShellExecuteW failed with code {res}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn open_url_native(url: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map_err(|e| format!("Failed to open browser URL: {e}"))?;
+    Ok(())
 }
 
 #[cfg(all(test, windows))]

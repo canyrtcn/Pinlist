@@ -27,7 +27,7 @@ import {
   syncObsidian,
   type SettingsTab,
 } from './api/tauri';
-import { BellIcon, DropletIcon, PlusIcon, SlidersIcon, StarIcon, StickyIcon } from './components/Icons';
+import { BellIcon, DropletIcon, EyeIcon, EyeOffIcon, GripIcon, PlusIcon, SlidersIcon, StarIcon, StickyIcon } from './components/Icons';
 import { ListTabs } from './components/ListTabs';
 import { SettingsModal } from './components/SettingsModal';
 import { TaskDetailsPanel } from './components/TaskDetailsPanel';
@@ -56,12 +56,14 @@ import {
 } from './types/models';
 import {
   advanceTimestamp,
+  compareActiveTasks,
   computeListSummary,
   computeTaskProgress,
   createId,
   fromDatetimeLocalValue,
+  isAiSource,
   playReminderChime,
-  priorityRank,
+  reorderActiveTasks,
   toDatetimeLocalValue,
 } from './utils/progress';
 
@@ -139,7 +141,7 @@ export function App() {
   const [subFilter, setSubFilter] = useState<SubFilter>('all');
   const [settingsOpen, setSettingsOpen] = useState(Boolean(overrides.openSettings));
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(overrides.settingsTab ?? 'general');
-  const [appVersion, setAppVersion] = useState<string>('0.5.2');
+  const [appVersion, setAppVersion] = useState<string>('0.5.3');
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
   const [releaseBusy, setReleaseBusy] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
@@ -150,6 +152,7 @@ export function App() {
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [composerListId, setComposerListId] = useState<string>('');
   const [showComposerMeta, setShowComposerMeta] = useState(false);
+  const [listCreating, setListCreating] = useState(false);
   const [newPriority, setNewPriority] = useState<Priority>('normal');
   const [newDue, setNewDue] = useState<number | null>(null);
   const [newRecurrence, setNewRecurrence] = useState<Recurrence>('none');
@@ -161,15 +164,37 @@ export function App() {
   const [calendarSyncBusy, setCalendarSyncBusy] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [activeReminderTaskId, setActiveReminderTaskId] = useState<string | null>(null);
+  const [reminderTick, setReminderTick] = useState(0);
+  const [showHiddenWidget, setShowHiddenWidget] = useState(false);
+  const [showHiddenExpanded, setShowHiddenExpanded] = useState(true);
+  const [undoMessage, setUndoMessage] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<{
+    taskId: string;
+    title: string;
+    pointerX: number;
+    pointerY: number;
+    targetId: string | null;
+    position: 'before' | 'after' | null;
+  } | null>(null);
   const [isHovered, setIsHovered] = useState(false);
   const [isTextInputFocused, setIsTextInputFocused] = useState(false);
   const [manualChromeHidden, setManualChromeHidden] = useState(Boolean(overrides.stickyHidden));
   const [glassTestOpen, setGlassTestOpen] = useState(Boolean(overrides.glassTest));
 
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const listScrollRef = useRef<HTMLElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const syncBadgeTimerRef = useRef<number | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const undoSnapshotRef = useRef<TaskItemModel[] | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(false);
+  const latestStateRef = useRef<AppStateData>(state);
+  const pendingSaveRef = useRef(false);
+  const visibleTaskIdsRef = useRef<string[]>([]);
+  const suppressClickRef = useRef<{ taskId: string; until: number }>({ taskId: '', until: 0 });
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  latestStateRef.current = state;
 
   useEffect(() => {
     let cancelled = false;
@@ -240,14 +265,28 @@ export function App() {
     let unlisten: (() => void) | null = null;
     void subscribeStateUpdates((fresh) => {
       skipNextSaveRef.current = true;
+      pendingSaveRef.current = false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       setState(fresh);
       setSaveStatus('synced');
-      window.setTimeout(() => setSaveStatus('saved'), 2200);
+      if (syncBadgeTimerRef.current !== null) {
+        window.clearTimeout(syncBadgeTimerRef.current);
+      }
+      syncBadgeTimerRef.current = window.setTimeout(() => {
+        setSaveStatus('saved');
+        syncBadgeTimerRef.current = null;
+      }, 2200);
     }).then((fn) => {
       unlisten = fn;
     });
     return () => {
       if (unlisten) unlisten();
+      if (syncBadgeTimerRef.current !== null) {
+        window.clearTimeout(syncBadgeTimerRef.current);
+      }
     };
   }, []);
 
@@ -376,6 +415,8 @@ export function App() {
       }
     }
 
+    root.setAttribute('data-scheme', isLight ? 'light' : 'dark');
+
     if (hydrated) {
       const effBackdrop: GlassBackdrop = useGlass ? s.glassBackdrop : 'none';
       const effCorner = s.theme === 'swiss-mono' ? 'sharp' : s.cornerStyle;
@@ -390,17 +431,20 @@ export function App() {
       skipNextSaveRef.current = false;
       return;
     }
+    pendingSaveRef.current = true;
     setSaveStatus('saving');
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
-      void saveAppState(state)
+      saveTimerRef.current = null;
+      pendingSaveRef.current = false;
+      void saveAppState(latestStateRef.current)
         .catch(() => {})
         .finally(() => {
           setSaveStatus('saved');
         });
-    }, 180);
+    }, 240);
     return () => {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -408,12 +452,31 @@ export function App() {
     };
   }, [state, hydrated]);
 
-  // Smart zero-polling reminder scheduler: only arms a single timeout if a reminder exists
+  // Flush any pending debounced state write before unload so no recent edit is lost
+  useEffect(() => {
+    const flushOnUnload = () => {
+      if (pendingSaveRef.current) {
+        pendingSaveRef.current = false;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        void saveAppState(latestStateRef.current);
+      }
+    };
+    window.addEventListener('beforeunload', flushOnUnload);
+    return () => window.removeEventListener('beforeunload', flushOnUnload);
+  }, []);
+
+  // Smart zero-polling reminder scheduler: re-arms cleanly across >1h windows
   useEffect(() => {
     if (!hydrated) return;
     const pending = state.tasks.filter(
       (t) => !t.completed && t.reminderAt !== null && !t.reminderFired
     );
+    if (activeReminderTaskId && !pending.some((t) => t.id === activeReminderTaskId)) {
+      setActiveReminderTaskId(null);
+    }
     if (pending.length === 0) return;
 
     const now = Date.now();
@@ -436,17 +499,10 @@ export function App() {
     if (!Number.isFinite(soonest)) return;
     const delay = Math.max(1000, Math.min(soonest - now + 250, 3600000));
     const timer = window.setTimeout(() => {
-      const fireNow = Date.now();
-      const ready = pending.find((t) => (t.reminderAt as number) <= fireNow);
-      if (ready && ready.id !== activeReminderTaskId) {
-        setActiveReminderTaskId(ready.id);
-        if (state.settings.modules.showSoundAlerts) {
-          playReminderChime();
-        }
-      }
+      setReminderTick((n) => n + 1);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [hydrated, state.tasks, state.settings.modules.showSoundAlerts, activeReminderTaskId]);
+  }, [hydrated, state.tasks, state.settings.modules.showSoundAlerts, activeReminderTaskId, reminderTick]);
 
   // Alt+H keyboard shortcut toggles sticky note chrome manually
   useEffect(() => {
@@ -470,6 +526,7 @@ export function App() {
   const copy = getCopy(state.settings.language);
   const isExpanded = state.settings.windowMode === 'expanded';
   const isAllListsView = state.activeListId === ALL_LISTS_ID;
+  const effectiveShowHidden = isExpanded ? showHiddenExpanded : showHiddenWidget;
 
   const listById = useMemo(
     () => new Map(state.lists.map((l) => [l.id, l])),
@@ -495,17 +552,18 @@ export function App() {
 
   const focusTask = useMemo(
     () =>
-      currentListTasks.find((t) => !t.completed && t.pinnedFocus) ??
-      state.tasks.find((t) => !t.completed && t.pinnedFocus) ??
+      currentListTasks.find((t) => !t.completed && t.pinnedFocus && (effectiveShowHidden || !t.hidden)) ??
+      state.tasks.find((t) => !t.completed && t.pinnedFocus && (effectiveShowHidden || !t.hidden)) ??
       null,
-    [currentListTasks, state.tasks]
+    [currentListTasks, state.tasks, effectiveShowHidden]
   );
 
   const visibleTasks = useMemo(() => {
     return currentListTasks
       .filter((t) => (filterTab === 'active' ? !t.completed : t.completed))
+      .filter((t) => (filterTab === 'active' ? effectiveShowHidden || !t.hidden : true))
       .filter((t) => {
-        if (subFilter === 'ai') return t.source !== 'user';
+        if (subFilter === 'ai') return isAiSource(t.source);
         if (subFilter === 'due') return t.dueAt !== null || t.reminderAt !== null;
         return true;
       })
@@ -513,12 +571,11 @@ export function App() {
         if (filterTab === 'completed') {
           return (b.completedAt ?? b.createdAt) - (a.completedAt ?? a.createdAt);
         }
-        if (a.pinnedFocus !== b.pinnedFocus) return a.pinnedFocus ? -1 : 1;
-        const pDiff = priorityRank(b.priority) - priorityRank(a.priority);
-        if (pDiff !== 0) return pDiff;
-        return b.updatedAt - a.updatedAt;
+        return compareActiveTasks(a, b);
       });
-  }, [currentListTasks, filterTab, subFilter]);
+  }, [currentListTasks, filterTab, subFilter, effectiveShowHidden]);
+
+  visibleTaskIdsRef.current = visibleTasks.map((t) => t.id);
 
   const selectedTask = useMemo(() => {
     if (selectedTaskId) {
@@ -533,12 +590,50 @@ export function App() {
     [state.tasks, activeReminderTaskId]
   );
 
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  const pushUndo = useCallback((message: string, snapshot: TaskItemModel[]) => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    undoSnapshotRef.current = snapshot;
+    setUndoMessage(message);
+    undoTimerRef.current = window.setTimeout(() => {
+      undoSnapshotRef.current = null;
+      setUndoMessage(null);
+      undoTimerRef.current = null;
+    }, 5500);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const snap = undoSnapshotRef.current;
+    undoSnapshotRef.current = null;
+    setUndoMessage(null);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    if (snap) {
+      setState((prev) => ({ ...prev, tasks: snap }));
+    }
+  }, []);
+
   const handleAddTask = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newTaskTitle.trim();
     if (!trimmed) return;
     const now = Date.now();
     const targetListId = isAllListsView ? resolvedComposerListId : state.activeListId;
+    const existingOrders = state.tasks
+      .filter((t) => !t.completed && typeof t.sortOrder === 'number')
+      .map((t) => t.sortOrder as number);
+    const nextSortOrder = existingOrders.length > 0 ? Math.min(...existingOrders) - 1000 : null;
     const task: TaskItemModel = {
       id: createId('task'),
       listId: targetListId,
@@ -560,6 +655,8 @@ export function App() {
       sourceMeta: null,
       calendarEventId: null,
       pinnedFocus: false,
+      hidden: false,
+      sortOrder: nextSortOrder,
       progressLog: [],
     };
     setState((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
@@ -572,16 +669,29 @@ export function App() {
     if (filterTab === 'completed') setFilterTab('active');
   };
 
-  const handleUpdateTask = (taskId: string, patch: Partial<TaskItemModel>) => {
+  const handleUpdateTask = useCallback((taskId: string, patch: Partial<TaskItemModel>) => {
     setState((prev) => ({
       ...prev,
       tasks: prev.tasks.map((task) =>
         task.id === taskId ? { ...task, ...patch, updatedAt: Date.now() } : task
       ),
     }));
-  };
+  }, []);
 
-  const handleToggleComplete = (taskId: string) => {
+  const handleToggleHidden = useCallback((taskId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((task) =>
+        task.id === taskId ? { ...task, hidden: !task.hidden, updatedAt: Date.now() } : task
+      ),
+    }));
+  }, []);
+
+  const handleSelectTask = useCallback((id: string) => {
+    setSelectedTaskId(id);
+  }, []);
+
+  const handleToggleComplete = useCallback((taskId: string) => {
     const now = Date.now();
     setState((prev) => {
       let spawnedNext: TaskItemModel | null = null;
@@ -603,6 +713,7 @@ export function App() {
             id: createId('task'),
             completed: false,
             progress: 0,
+            hidden: false,
             subtasks: task.subtasks.map((s) => ({
               ...s,
               id: createId('sub'),
@@ -639,12 +750,10 @@ export function App() {
         tasks: spawnedNext ? [spawnedNext, ...mapped] : mapped,
       };
     });
-    if (activeReminderTaskId === taskId) {
-      setActiveReminderTaskId(null);
-    }
-  };
+    setActiveReminderTaskId((prev) => (prev === taskId ? null : prev));
+  }, []);
 
-  const handleUpdateProgress = (taskId: string, progress: number) => {
+  const handleUpdateProgress = useCallback((taskId: string, progress: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(progress)));
     const now = Date.now();
     setState((prev) => ({
@@ -661,18 +770,24 @@ export function App() {
         };
       }),
     }));
-  };
+  }, []);
 
-  const handleDeleteTask = (taskId: string) => {
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.filter((t) => t.id !== taskId),
-    }));
-    if (selectedTaskId === taskId) setSelectedTaskId(null);
-    if (activeReminderTaskId === taskId) setActiveReminderTaskId(null);
-  };
+  const handleDeleteTask = useCallback(
+    (taskId: string) => {
+      const prevTasks = latestStateRef.current.tasks;
+      if (!prevTasks.some((t) => t.id === taskId)) return;
+      pushUndo(getCopy(latestStateRef.current.settings.language).task.deletedUndoMessage, prevTasks);
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== taskId),
+      }));
+      setSelectedTaskId((prev) => (prev === taskId ? null : prev));
+      setActiveReminderTaskId((prev) => (prev === taskId ? null : prev));
+    },
+    [pushUndo]
+  );
 
-  const handleAddSubtask = (taskId: string, title: string) => {
+  const handleAddSubtask = useCallback((taskId: string, title: string) => {
     const now = Date.now();
     setState((prev) => ({
       ...prev,
@@ -686,9 +801,9 @@ export function App() {
         return { ...nextTask, progress: computeTaskProgress(nextTask) };
       }),
     }));
-  };
+  }, []);
 
-  const handleToggleSubtask = (taskId: string, subtaskId: string) => {
+  const handleToggleSubtask = useCallback((taskId: string, subtaskId: string) => {
     const now = Date.now();
     setState((prev) => ({
       ...prev,
@@ -710,9 +825,9 @@ export function App() {
         return { ...nextTask, progress: computeTaskProgress(nextTask) };
       }),
     }));
-  };
+  }, []);
 
-  const handleCycleSubtaskStatus = (taskId: string, subtaskId: string) => {
+  const handleCycleSubtaskStatus = useCallback((taskId: string, subtaskId: string) => {
     const now = Date.now();
     setState((prev) => ({
       ...prev,
@@ -735,9 +850,9 @@ export function App() {
         return { ...nextTask, progress: computeTaskProgress(nextTask) };
       }),
     }));
-  };
+  }, []);
 
-  const handleDeleteSubtask = (taskId: string, subtaskId: string) => {
+  const handleDeleteSubtask = useCallback((taskId: string, subtaskId: string) => {
     const now = Date.now();
     setState((prev) => ({
       ...prev,
@@ -755,9 +870,9 @@ export function App() {
         return { ...nextTask, progress: computeTaskProgress(nextTask) };
       }),
     }));
-  };
+  }, []);
 
-  const handleAddLogEntry = (taskId: string, text: string) => {
+  const handleAddLogEntry = useCallback((taskId: string, text: string) => {
     const now = Date.now();
     setState((prev) => ({
       ...prev,
@@ -774,9 +889,9 @@ export function App() {
           : task
       ),
     }));
-  };
+  }, []);
 
-  const handleCreateList = (name: string, color: ListColor) => {
+  const handleCreateList = useCallback((name: string, color: ListColor) => {
     const list = { id: createId('list'), name, color, createdAt: Date.now() };
     setState((prev) => ({
       ...prev,
@@ -784,11 +899,11 @@ export function App() {
       lists: [...prev.lists, list],
     }));
     setFilterTab('active');
-  };
+  }, []);
 
-  const handleDeleteList = (listId: string) => {
-    if (state.lists.length <= 1) return;
+  const handleDeleteList = useCallback((listId: string) => {
     setState((prev) => {
+      if (prev.lists.length <= 1) return prev;
       const remainingLists = prev.lists.filter((l) => l.id !== listId);
       const nextActive = prev.activeListId === listId ? remainingLists[0].id : prev.activeListId;
       return {
@@ -798,21 +913,24 @@ export function App() {
         tasks: prev.tasks.filter((t) => t.listId !== listId),
       };
     });
-  };
+  }, []);
 
   const handleSelectList = useCallback((id: string) => {
     setState((prev) => ({ ...prev, activeListId: id }));
     setSelectedTaskId(null);
   }, []);
 
-  const handleClearCompleted = () => {
-    if (state.activeListId === ALL_LISTS_ID) {
-      const doneCount = state.tasks.filter((t) => t.completed).length;
+  const handleClearCompleted = useCallback(() => {
+    const cur = latestStateRef.current;
+    const curCopy = getCopy(cur.settings.language);
+    if (cur.activeListId === ALL_LISTS_ID) {
+      const doneCount = cur.tasks.filter((t) => t.completed).length;
       if (doneCount === 0) return;
-      if (!window.confirm(`${copy.tabs.clearCompletedAllConfirm} (${doneCount})`)) {
+      if (!window.confirm(`${curCopy.tabs.clearCompletedAllConfirm} (${doneCount})`)) {
         return;
       }
     }
+    pushUndo(curCopy.task.clearedUndoMessage, cur.tasks);
     setState((prev) => ({
       ...prev,
       tasks: prev.tasks.filter((t) =>
@@ -821,7 +939,217 @@ export function App() {
           : !(t.listId === prev.activeListId && t.completed)
       ),
     }));
-  };
+  }, [pushUndo]);
+
+  const handleMoveTaskByStep = useCallback((taskId: string, delta: -1 | 1) => {
+    const ids = visibleTaskIdsRef.current;
+    const idx = ids.indexOf(taskId);
+    if (idx === -1) return;
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= ids.length) return;
+    setState((prev) => ({
+      ...prev,
+      tasks: reorderActiveTasks(prev.tasks, ids, taskId, nextIdx),
+    }));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+    };
+  }, []);
+
+  const shouldSuppressClick = useCallback(
+    (taskId: string) =>
+      suppressClickRef.current.taskId === taskId && Date.now() < suppressClickRef.current.until,
+    []
+  );
+
+  const handleStartReorderPointerDown = useCallback(
+    (taskId: string, startEvent: React.PointerEvent<HTMLElement>, fromGrip: boolean) => {
+      activeDragCleanupRef.current?.();
+      const pointerId = startEvent.pointerId;
+      const startX = startEvent.clientX;
+      const startY = startEvent.clientY;
+      const threshold = fromGrip ? 3 : 6;
+      const draggedTask = latestStateRef.current.tasks.find((t) => t.id === taskId);
+      const dragTitle = draggedTask?.title ?? '';
+      let active = false;
+      let latestClientX = startX;
+      let latestClientY = startY;
+      let currentTargetId: string | null = null;
+      let currentPosition: 'before' | 'after' | null = null;
+      let scrollRaf: number | null = null;
+
+      const computeDropTarget = (clientY: number) => {
+        const container = listScrollRef.current;
+        if (!container) return { targetId: null as string | null, position: null as 'before' | 'after' | null };
+        const cards = Array.from(container.querySelectorAll<HTMLElement>('[data-task-id]'));
+        const ids = visibleTaskIdsRef.current;
+        const fromIdx = ids.indexOf(taskId);
+        if (cards.length === 0 || fromIdx === -1) {
+          return { targetId: null as string | null, position: null as 'before' | 'after' | null };
+        }
+        let foundId: string | null = null;
+        let foundPos: 'before' | 'after' | null = null;
+        for (const card of cards) {
+          const cid = card.dataset.taskId ?? '';
+          if (!cid) continue;
+          const rect = card.getBoundingClientRect();
+          const midY = rect.top + rect.height / 2;
+          if (clientY < midY) {
+            foundId = cid;
+            foundPos = 'before';
+            break;
+          }
+        }
+        if (!foundId) {
+          const last = cards[cards.length - 1];
+          foundId = last.dataset.taskId ?? null;
+          foundPos = 'after';
+        }
+        if (!foundId || foundId === taskId || !foundPos) {
+          return { targetId: null as string | null, position: null as 'before' | 'after' | null };
+        }
+        // Suppress no-op visual indicators (e.g. 'before' the immediate next card)
+        const targetIdx = ids.indexOf(foundId);
+        if (targetIdx === -1) {
+          return { targetId: null as string | null, position: null as 'before' | 'after' | null };
+        }
+        const rawInsert = targetIdx + (foundPos === 'after' ? 1 : 0);
+        const destIdx = fromIdx < rawInsert ? rawInsert - 1 : rawInsert;
+        if (destIdx === fromIdx) {
+          return { targetId: null as string | null, position: null as 'before' | 'after' | null };
+        }
+        return { targetId: foundId, position: foundPos };
+      };
+
+      const stepAutoScroll = () => {
+        if (!active) return;
+        const container = listScrollRef.current;
+        if (container) {
+          const rect = container.getBoundingClientRect();
+          const edge = 44;
+          let scrollDelta = 0;
+          if (latestClientY < rect.top + edge) {
+            scrollDelta = -Math.ceil(((rect.top + edge - latestClientY) / edge) * 9);
+          } else if (latestClientY > rect.bottom - edge) {
+            scrollDelta = Math.ceil(((latestClientY - (rect.bottom - edge)) / edge) * 9);
+          }
+          if (scrollDelta !== 0) {
+            container.scrollTop += scrollDelta;
+            const { targetId, position } = computeDropTarget(latestClientY);
+            if (targetId !== currentTargetId || position !== currentPosition) {
+              currentTargetId = targetId;
+              currentPosition = position;
+              setDragState({
+                taskId,
+                title: dragTitle,
+                pointerX: latestClientX,
+                pointerY: latestClientY,
+                targetId,
+                position,
+              });
+            }
+          }
+        }
+        scrollRaf = window.requestAnimationFrame(stepAutoScroll);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('blur', onCancel);
+        window.removeEventListener('keydown', onKeyDown);
+        if (scrollRaf !== null) {
+          window.cancelAnimationFrame(scrollRaf);
+          scrollRaf = null;
+        }
+        if (activeDragCleanupRef.current === cleanup) {
+          activeDragCleanupRef.current = null;
+        }
+        document.body.classList.remove('is-reordering-tasks');
+        setDragState(null);
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        latestClientX = ev.clientX;
+        latestClientY = ev.clientY;
+        const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+        if (!active) {
+          if (dist < threshold) return;
+          active = true;
+          window.getSelection()?.removeAllRanges();
+          document.body.classList.add('is-reordering-tasks');
+          scrollRaf = window.requestAnimationFrame(stepAutoScroll);
+        }
+        ev.preventDefault();
+        const { targetId, position } = computeDropTarget(ev.clientY);
+        currentTargetId = targetId;
+        currentPosition = position;
+        setDragState({
+          taskId,
+          title: dragTitle,
+          pointerX: ev.clientX,
+          pointerY: ev.clientY,
+          targetId,
+          position,
+        });
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        if (active) {
+          suppressClickRef.current = { taskId, until: Date.now() + 240 };
+          if (currentTargetId && currentPosition) {
+            const ids = visibleTaskIdsRef.current;
+            const fromIdx = ids.indexOf(taskId);
+            const targetIdx = ids.indexOf(currentTargetId);
+            if (fromIdx !== -1 && targetIdx !== -1) {
+              const rawInsert = targetIdx + (currentPosition === 'after' ? 1 : 0);
+              const destIdx = fromIdx < rawInsert ? rawInsert - 1 : rawInsert;
+              if (destIdx !== fromIdx) {
+                setState((prev) => ({
+                  ...prev,
+                  tasks: reorderActiveTasks(prev.tasks, ids, taskId, destIdx),
+                }));
+              }
+            }
+          }
+        }
+        cleanup();
+      };
+
+      const onCancel = () => {
+        if (active) {
+          suppressClickRef.current = { taskId, until: Date.now() + 200 };
+        }
+        cleanup();
+      };
+
+      const onPointerCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        onCancel();
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          onCancel();
+        }
+      };
+
+      activeDragCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('blur', onCancel);
+      window.addEventListener('keydown', onKeyDown);
+    },
+    []
+  );
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
     setState((prev) => ({
@@ -896,6 +1224,11 @@ export function App() {
       const res = await syncObsidian(state);
       if (res.state) {
         skipNextSaveRef.current = true;
+        pendingSaveRef.current = false;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
         setState(res.state);
       }
       setSyncFeedback(res.message);
@@ -922,7 +1255,9 @@ export function App() {
   useEffect(() => {
     if (!isTauriRuntime()) {
       if (overrides.settingsTab === 'updates') {
-        void handleCheckReleases();
+        void checkGithubReleases()
+          .then((res) => setReleaseInfo(res))
+          .catch(() => {});
       }
       return;
     }
@@ -932,7 +1267,7 @@ export function App() {
         .catch(() => {});
     }, 1800);
     return () => window.clearTimeout(timer);
-  }, [overrides.settingsTab, handleCheckReleases]);
+  }, [overrides.settingsTab]);
 
   const handleInstallRelease = useCallback(
     async (release: GitHubReleaseInfo) => {
@@ -968,6 +1303,11 @@ export function App() {
       const res = await syncCalendar(state);
       if (res.state) {
         skipNextSaveRef.current = true;
+        pendingSaveRef.current = false;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
         setState(res.state);
       }
       setSyncFeedback(res.message);
@@ -1068,8 +1408,18 @@ export function App() {
     !settingsOpen &&
     !glassTestOpen &&
     !reminderTask &&
-    ((state.settings.widgetChromeMode === 'auto_hide' && !isHovered && !isTextInputFocused) ||
+    !showComposerMeta &&
+    !listCreating &&
+    ((state.settings.widgetChromeMode === 'auto_hide' && !isHovered && !isTextInputFocused && !dragState) ||
       (state.settings.widgetChromeMode === 'manual' && manualChromeHidden));
+
+  const canReorder = filterTab === 'active' && visibleTasks.length > 1;
+  const allActiveAreHidden =
+    filterTab === 'active' &&
+    subFilter === 'all' &&
+    visibleTasks.length === 0 &&
+    summary.hiddenCount > 0 &&
+    !effectiveShowHidden;
 
   return (
     <div
@@ -1099,11 +1449,9 @@ export function App() {
             windowMode={state.settings.windowMode}
             widgetChromeMode={state.settings.widgetChromeMode}
             showProgressOverview={state.settings.modules.showProgressOverview}
-            showAiBadges={state.settings.modules.showAiBadges}
             listPercent={summary.percent}
             isAllListsView={isAllListsView}
             overdueCount={summary.overdueCount}
-            aiCount={summary.aiCount}
             updateAvailable={Boolean(releaseInfo?.updateAvailable)}
             onTogglePin={() => {
               const next = !state.settings.alwaysOnTop;
@@ -1129,9 +1477,11 @@ export function App() {
             lists={state.lists}
             tasks={state.tasks}
             activeListId={state.activeListId}
+            showHidden={effectiveShowHidden}
             onSelectList={handleSelectList}
             onCreateList={handleCreateList}
             onDeleteList={handleDeleteList}
+            onCreatingChange={setListCreating}
           />
         </div>
       </div>
@@ -1312,7 +1662,9 @@ export function App() {
                     onClick={() => setFilterTab('active')}
                   >
                     <span>{copy.tabs.active}</span>
-                    <span className="seg-count">{summary.activeCount}</span>
+                    <span className="seg-count">
+                      {effectiveShowHidden ? summary.activeCount : summary.visibleActiveCount}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1326,20 +1678,46 @@ export function App() {
 
                 <div className="subfilter-group">
                   {filterTab === 'active' ? (
-                    (['all', 'ai', 'due'] as SubFilter[]).map((sf) => (
-                      <button
-                        key={sf}
-                        type="button"
-                        className={`mini-filter-btn ${subFilter === sf ? 'is-active' : ''}`}
-                        onClick={() => setSubFilter(sf)}
-                      >
-                        {sf === 'all'
-                          ? copy.tabs.allSources
-                          : sf === 'ai'
-                            ? copy.tabs.aiOnly
-                            : copy.tabs.dueOnly}
-                      </button>
-                    ))
+                    <>
+                      {(['all', 'ai', 'due'] as SubFilter[]).map((sf) => (
+                        <button
+                          key={sf}
+                          type="button"
+                          className={`mini-filter-btn ${subFilter === sf ? 'is-active' : ''}`}
+                          onClick={() => setSubFilter(sf)}
+                        >
+                          {sf === 'all'
+                            ? copy.tabs.allSources
+                            : sf === 'ai'
+                              ? copy.tabs.aiOnly
+                              : copy.tabs.dueOnly}
+                        </button>
+                      ))}
+                      {summary.hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          className={`mini-filter-btn hidden-toggle-btn ${effectiveShowHidden ? 'is-active' : ''}`}
+                          onClick={() =>
+                            isExpanded
+                              ? setShowHiddenExpanded((p) => !p)
+                              : setShowHiddenWidget((p) => !p)
+                          }
+                          title={`${
+                            effectiveShowHidden
+                              ? copy.tabs.hideHiddenTooltip
+                              : copy.tabs.showHiddenTooltip
+                          } (${summary.hiddenCount})`}
+                          aria-label={
+                            effectiveShowHidden
+                              ? copy.tabs.hideHiddenTooltip
+                              : copy.tabs.showHiddenTooltip
+                          }
+                        >
+                          {effectiveShowHidden ? <EyeIcon size={11} /> : <EyeOffIcon size={11} />}
+                          <span>{summary.hiddenCount}</span>
+                        </button>
+                      )}
+                    </>
                   ) : (
                     summary.completedCount > 0 && (
                       <button
@@ -1356,23 +1734,45 @@ export function App() {
             </div>
           </div>
 
-          <main className="task-list-scroll">
+          <main ref={listScrollRef} className="task-list-scroll">
             {visibleTasks.length === 0 ? (
-              <div className="empty-state">
-                <div className="empty-title">
-                  {filterTab === 'active'
-                    ? copy.task.emptyActiveTitle
-                    : copy.task.emptyCompletedTitle}
+              allActiveAreHidden ? (
+                <div className="empty-state">
+                  <div className="empty-title">{copy.task.emptyHiddenTitle}</div>
+                  <p className="empty-body">{copy.task.emptyHiddenBody}</p>
+                  <button
+                    type="button"
+                    className="btn-xs-ghost empty-reveal-btn"
+                    onClick={() =>
+                      isExpanded ? setShowHiddenExpanded(true) : setShowHiddenWidget(true)
+                    }
+                  >
+                    <EyeIcon size={12} />
+                    <span>
+                      {copy.task.revealHiddenAction} ({summary.hiddenCount})
+                    </span>
+                  </button>
                 </div>
-                <p className="empty-body">
-                  {filterTab === 'active'
-                    ? copy.task.emptyActiveBody
-                    : copy.task.emptyCompletedBody}
-                </p>
-              </div>
+              ) : (
+                <div className="empty-state">
+                  <div className="empty-title">
+                    {filterTab === 'active'
+                      ? copy.task.emptyActiveTitle
+                      : copy.task.emptyCompletedTitle}
+                  </div>
+                  <p className="empty-body">
+                    {filterTab === 'active'
+                      ? copy.task.emptyActiveBody
+                      : copy.task.emptyCompletedBody}
+                  </p>
+                </div>
+              )
             ) : (
               visibleTasks.map((task) => {
                 const badgeList = isAllListsView ? (listById.get(task.listId) ?? null) : null;
+                const isDraggingThis = dragState?.taskId === task.id;
+                const dropIndicator =
+                  dragState && dragState.targetId === task.id ? dragState.position : null;
                 return (
                   <TaskItem
                     key={task.id}
@@ -1386,8 +1786,15 @@ export function App() {
                     isExpandedLayout={isExpanded}
                     isSelected={selectedTask?.id === task.id}
                     defaultExpanded={false}
-                    onSelectTask={(id) => setSelectedTaskId(id)}
+                    canReorder={canReorder}
+                    isDragging={isDraggingThis}
+                    dropIndicator={dropIndicator}
+                    onStartReorderPointerDown={handleStartReorderPointerDown}
+                    onMoveTaskByStep={handleMoveTaskByStep}
+                    shouldSuppressClick={shouldSuppressClick}
+                    onSelectTask={handleSelectTask}
                     onToggleComplete={handleToggleComplete}
+                    onToggleHidden={handleToggleHidden}
                     onUpdateProgress={handleUpdateProgress}
                     onUpdateTask={handleUpdateTask}
                     onDeleteTask={handleDeleteTask}
@@ -1401,6 +1808,15 @@ export function App() {
               })
             )}
           </main>
+
+          {undoMessage && (
+            <div className="undo-toast" role="status">
+              <span className="undo-toast-msg">{undoMessage}</span>
+              <button type="button" className="undo-toast-btn" onClick={handleUndo}>
+                {copy.task.undoAction}
+              </button>
+            </div>
+          )}
         </div>
 
         {isExpanded && (
@@ -1412,6 +1828,7 @@ export function App() {
                 task={selectedTask}
                 lists={state.lists}
                 onUpdateTask={handleUpdateTask}
+                onToggleHidden={handleToggleHidden}
                 onAddSubtask={handleAddSubtask}
                 onCycleSubtaskStatus={handleCycleSubtaskStatus}
                 onToggleSubtask={handleToggleSubtask}
@@ -1429,17 +1846,41 @@ export function App() {
         )}
       </div>
 
+      {dragState && (
+        <div
+          className="drag-floating-preview"
+          style={{
+            transform: `translate3d(${Math.round(dragState.pointerX + 12)}px, ${Math.round(dragState.pointerY - 16)}px, 0)`,
+          }}
+          aria-hidden="true"
+        >
+          <GripIcon size={11} />
+          <span className="drag-floating-title">{dragState.title}</span>
+        </div>
+      )}
+
       <div className={`chrome-fold chrome-fold-bottom ${chromeCollapsed ? 'is-collapsed' : ''}`}>
         <div className="chrome-fold-inner">
           <footer className="status-footer">
             <div className="footer-stats">
               <span>
-                {summary.activeCount} {copy.footer.activeCountSuffix}
+                {effectiveShowHidden ? summary.activeCount : summary.visibleActiveCount} {copy.footer.activeCountSuffix}
               </span>
-              <span className="footer-sep">·</span>
-              <span>
-                {summary.completedCount} {copy.footer.completedCountSuffix}
-              </span>
+              {state.settings.modules.showProgressOverview && summary.totalCount > 0 && (
+                <>
+                  <span className="footer-sep">·</span>
+                  <span
+                    className="footer-pct"
+                    title={
+                      isAllListsView
+                        ? copy.header.allProgressTooltip
+                        : copy.header.listProgressTooltip
+                    }
+                  >
+                    {summary.percent}%
+                  </span>
+                </>
+              )}
             </div>
             <div className="footer-right">
               {!isExpanded && (

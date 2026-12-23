@@ -16,9 +16,16 @@ export function computeTaskProgress(task: TaskItem): number {
   return Math.max(0, Math.min(100, Math.round(task.progress)));
 }
 
+export function isAiSource(source: string): boolean {
+  const s = source.toLowerCase();
+  return s !== 'user' && s !== 'calendar' && s !== 'obsidian';
+}
+
 export function computeListSummary(tasks: TaskItem[]): {
   completedCount: number;
   activeCount: number;
+  visibleActiveCount: number;
+  hiddenCount: number;
   totalCount: number;
   percent: number;
   overdueCount: number;
@@ -26,16 +33,36 @@ export function computeListSummary(tasks: TaskItem[]): {
 } {
   const totalCount = tasks.length;
   if (totalCount === 0) {
-    return { completedCount: 0, activeCount: 0, totalCount: 0, percent: 0, overdueCount: 0, aiCount: 0 };
+    return {
+      completedCount: 0,
+      activeCount: 0,
+      visibleActiveCount: 0,
+      hiddenCount: 0,
+      totalCount: 0,
+      percent: 0,
+      overdueCount: 0,
+      aiCount: 0,
+    };
   }
   const now = Date.now();
   const completedCount = tasks.filter((t) => t.completed).length;
   const activeCount = totalCount - completedCount;
-  const overdueCount = tasks.filter((t) => !t.completed && t.dueAt !== null && t.dueAt < now).length;
-  const aiCount = tasks.filter((t) => !t.completed && t.source !== 'user' && t.source !== 'calendar' && t.source !== 'obsidian').length;
+  const hiddenCount = tasks.filter((t) => !t.completed && t.hidden).length;
+  const visibleActiveCount = activeCount - hiddenCount;
+  const overdueCount = tasks.filter((t) => !t.completed && !t.hidden && t.dueAt !== null && t.dueAt < now).length;
+  const aiCount = tasks.filter((t) => !t.completed && isAiSource(t.source)).length;
   const progressSum = tasks.reduce((acc, task) => acc + computeTaskProgress(task), 0);
   const percent = Math.round(progressSum / totalCount);
-  return { completedCount, activeCount, totalCount, percent, overdueCount, aiCount };
+  return {
+    completedCount,
+    activeCount,
+    visibleActiveCount,
+    hiddenCount,
+    totalCount,
+    percent,
+    overdueCount,
+    aiCount,
+  };
 }
 
 export function priorityRank(priority: Priority): number {
@@ -47,6 +74,71 @@ export function priorityRank(priority: Priority): number {
   }
 }
 
+/**
+ * Deterministic sort comparator for active tasks.
+ * Manual sortOrder takes precedence when assigned; legacy tasks without sortOrder
+ * sort stably by pinnedFocus -> priority -> createdAt (never jumping on minor edits).
+ */
+export function compareActiveTasks(a: TaskItem, b: TaskItem): number {
+  const aHas = typeof a.sortOrder === 'number';
+  const bHas = typeof b.sortOrder === 'number';
+  if (aHas && bHas) {
+    const diff = (a.sortOrder as number) - (b.sortOrder as number);
+    if (diff !== 0) return diff;
+  } else if (aHas !== bHas) {
+    return aHas ? -1 : 1;
+  }
+  if (a.pinnedFocus !== b.pinnedFocus) return a.pinnedFocus ? -1 : 1;
+  const pDiff = priorityRank(b.priority) - priorityRank(a.priority);
+  if (pDiff !== 0) return pDiff;
+  return b.createdAt - a.createdAt;
+}
+
+/**
+ * Reorders tasks by moving `draggedId` to `targetIndex` within `visibleIds`,
+ * reassigning slot numbers cleanly so relative order is preserved in both
+ * per-list and unified All views.
+ */
+export function reorderActiveTasks(
+  allTasks: TaskItem[],
+  visibleIds: string[],
+  draggedId: string,
+  targetIndex: number
+): TaskItem[] {
+  const fromIdx = visibleIds.indexOf(draggedId);
+  if (fromIdx === -1) return allTasks;
+  const boundedTarget = Math.max(0, Math.min(visibleIds.length - 1, targetIndex));
+  if (fromIdx === boundedTarget) return allTasks;
+
+  // Ensure every active task has a canonical baseline sortOrder so non-visible
+  // tasks never reshuffle relative to the visible subset.
+  const activeSorted = allTasks.filter((t) => !t.completed).sort(compareActiveTasks);
+  const baselineOrder = new Map<string, number>();
+  activeSorted.forEach((t, idx) => {
+    baselineOrder.set(t.id, (idx + 1) * 1000);
+  });
+
+  // Collect the exact slot values currently occupied by the visible subset (sorted ascending)
+  const slotValues = visibleIds
+    .map((id) => baselineOrder.get(id) ?? 0)
+    .sort((a, b) => a - b);
+
+  const nextVisible = [...visibleIds];
+  const [moved] = nextVisible.splice(fromIdx, 1);
+  nextVisible.splice(boundedTarget, 0, moved);
+
+  nextVisible.forEach((id, i) => {
+    baselineOrder.set(id, slotValues[i]);
+  });
+
+  return allTasks.map((t) => {
+    if (t.completed) return t;
+    const nextOrd = baselineOrder.get(t.id);
+    if (nextOrd === undefined) return t;
+    return t.sortOrder === nextOrd ? t : { ...t, sortOrder: nextOrd };
+  });
+}
+
 export function advanceTimestamp(baseMs: number, recurrence: Recurrence): number {
   const dt = new Date(baseMs);
   if (recurrence === 'daily') {
@@ -54,7 +146,11 @@ export function advanceTimestamp(baseMs: number, recurrence: Recurrence): number
   } else if (recurrence === 'weekly') {
     dt.setDate(dt.getDate() + 7);
   } else if (recurrence === 'monthly') {
+    const origDay = dt.getDate();
+    dt.setDate(1);
     dt.setMonth(dt.getMonth() + 1);
+    const lastDay = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+    dt.setDate(Math.min(origDay, lastDay));
   }
   return dt.getTime();
 }

@@ -562,19 +562,12 @@ pub fn download_and_schedule_install(
 
 pub fn open_https_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://") {
-        return Err("Only https:// URLs can be opened.".to_string());
+    if !trimmed.starts_with("https://")
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("Only valid https:// URLs can be opened.".to_string());
     }
-    let mut cmd = Command::new("cmd.exe");
-    cmd.args(["/C", "start", "", trimmed])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn()
-        .map_err(|e| format!("Failed to open browser URL: {e}"))?;
-    Ok(())
+    crate::win_native::open_url_native(trimmed)
 }
 
 #[cfg(test)]

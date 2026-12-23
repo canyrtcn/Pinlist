@@ -174,6 +174,8 @@ function createPreviewSeed(): AppStateData {
           sourceMeta: 'MCP:hermes',
           calendarEventId: null,
           pinnedFocus: true,
+          hidden: false,
+          sortOrder: null,
           progressLog: [
             { id: 'log-1', timestamp: now - 120000, text: 'Rust wallpaper extractor and selective Obsidian sync verified.', author: 'hermes' },
           ],
@@ -199,6 +201,8 @@ function createPreviewSeed(): AppStateData {
           sourceMeta: 'Pinlist.md',
           calendarEventId: null,
           pinnedFocus: false,
+          hidden: false,
+          sortOrder: null,
           progressLog: [],
         },
         {
@@ -225,6 +229,8 @@ function createPreviewSeed(): AppStateData {
           sourceMeta: 'MCP:codex',
           calendarEventId: null,
           pinnedFocus: false,
+          hidden: false,
+          sortOrder: null,
           progressLog: [],
         },
         {
@@ -248,6 +254,8 @@ function createPreviewSeed(): AppStateData {
           sourceMeta: null,
           calendarEventId: null,
           pinnedFocus: false,
+          hidden: false,
+          sortOrder: null,
           progressLog: [],
         },
       ],
@@ -281,6 +289,8 @@ function createPreviewSeed(): AppStateData {
         sourceMeta: 'MCP:hermes',
         calendarEventId: null,
         pinnedFocus: true,
+        hidden: false,
+        sortOrder: null,
         progressLog: [
           { id: 'log-1', timestamp: now - 120000, text: 'Rust wallpaper palet çıkarıcı ve MCP köprüsü doğrulandı.', author: 'hermes' },
         ],
@@ -306,6 +316,8 @@ function createPreviewSeed(): AppStateData {
         sourceMeta: 'Pinlist.md',
         calendarEventId: null,
         pinnedFocus: false,
+        hidden: false,
+        sortOrder: null,
         progressLog: [],
       },
       {
@@ -329,6 +341,8 @@ function createPreviewSeed(): AppStateData {
         sourceMeta: null,
         calendarEventId: null,
         pinnedFocus: false,
+        hidden: false,
+        sortOrder: null,
         progressLog: [],
       },
       {
@@ -355,6 +369,8 @@ function createPreviewSeed(): AppStateData {
         sourceMeta: 'MCP:codex',
         calendarEventId: null,
         pinnedFocus: false,
+        hidden: false,
+        sortOrder: null,
         progressLog: [],
       },
       {
@@ -378,6 +394,8 @@ function createPreviewSeed(): AppStateData {
         sourceMeta: null,
         calendarEventId: null,
         pinnedFocus: false,
+        hidden: false,
+        sortOrder: null,
         progressLog: [],
       },
     ],
@@ -405,6 +423,8 @@ export function normalizeClientState(raw: Partial<AppStateData>): AppStateData {
     sourceMeta: t.sourceMeta ?? null,
     calendarEventId: t.calendarEventId ?? null,
     pinnedFocus: Boolean(t.pinnedFocus),
+    hidden: Boolean(t.hidden),
+    sortOrder: typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder) ? t.sortOrder : null,
     progressLog: t.progressLog ?? [],
     subtasks: (t.subtasks ?? []).map((s) => ({
       ...s,
@@ -623,7 +643,7 @@ export async function quitApp(): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '0.5.2';
+  if (!isTauriRuntime()) return '0.5.3';
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<string>('get_app_version');
 }
@@ -637,12 +657,12 @@ export async function checkGithubReleases(githubToken?: string): Promise<Release
   }
   return {
     ok: true,
-    currentVersion: '0.5.2',
+    currentVersion: '0.5.3',
     repo: 'canyrtcn/Pinlist',
-    latestVersion: '0.5.2',
+    latestVersion: '0.5.3',
     updateAvailable: false,
     authMode: 'preview',
-    message: 'Up to date (v0.5.2)',
+    message: 'Up to date (v0.5.3)',
     releases: [
       {
         tagName: 'v0.5.2',
